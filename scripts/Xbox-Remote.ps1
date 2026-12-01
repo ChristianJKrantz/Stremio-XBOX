@@ -5,7 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 press down,down,start
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 navigate '#/library'
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 log -Lines 50
-#   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 type 'abc'   (into the focused text field)
+#   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 type 'abc'   (into the focused text field; a line break presses Enter)
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 seek 877   (seconds, while a video plays)
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 eval 'location.hash'
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 eval -File check.js

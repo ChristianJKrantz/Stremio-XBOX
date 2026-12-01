@@ -212,6 +212,9 @@ namespace StremioXbox.Core
             }
         }
 
+        /// <summary>Gets whether everything from the playhead to the end of the file is in memory.</summary>
+        public bool CachedToEnd => Interlocked.Read(ref _playheadChunk) * ChunkSize + BufferedAheadBytes >= Size;
+
         /// <summary>Gets the number of chunks held in memory.</summary>
         public int ChunksInMemory
         {

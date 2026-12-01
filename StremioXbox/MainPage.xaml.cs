@@ -128,11 +128,15 @@ namespace StremioXbox
         private bool _subtitleAutoDone;
 
         // External (addon) subtitles by label, with their language: a downloaded subtitle file has no language of
-        // its own. Preferred over subtitles inside the video file: with one of those on, the Xbox player reads
-        // ahead through the file for the next line, and on a sparse track (lines only for some scenes) it ran
-        // hundreds of MB ahead at the download edge, holding up the picture (2 s of video per 5 s).
+        // its own. Used first: with a subtitle inside the video file on, the Xbox player reads ahead through the
+        // whole file for the next line, at the download edge, holding up the picture (2 s of video per 5 s, for
+        // over a minute on a 400 MB episode). Once the rest of the file is in memory those reads cost nothing,
+        // and the app switches to the one in the file (timed to this exact release).
         private readonly Dictionary<string, string> _externalSubtitleLanguages = new Dictionary<string, string>();
         private int _externalSubtitlesPending; // Added but not loaded (or failed) yet.
+        private bool _embeddedSubtitleAllowed; // No downloaded subtitle in the language came in time.
+        private bool _subtitleWaiting;
+        private bool _embeddedSwitchPending;   // A downloaded subtitle is on; switch to the file's once it's cached.
         private int _subtitleGeneration;
         private volatile bool _audioDecided;  // The first audio choice is made (subtitles wait for it).
         private volatile bool _originalAudio; // A foreign title plays in its own language: English subtitles on.
@@ -1180,6 +1184,9 @@ namespace StremioXbox
             ApplyIntro(request.IntroFromMs, request.IntroToMs);
             _subtitleUserChoice = false;
             _subtitleAutoDone = false;
+            _embeddedSubtitleAllowed = false;
+            _subtitleWaiting = false;
+            _embeddedSwitchPending = false;
             _subtitleGeneration++;
             _audioDecided = false;
             _originalAudio = false;
@@ -2656,6 +2663,7 @@ namespace StremioXbox
                 _diagnosticsTimer.Tick += (sender, e) =>
                 {
                     LogPace();
+                    SwitchToEmbeddedSubtitleWhenCached();
                     if (++_paceTicks % 6 == 0)
                     {
                         LogPlaybackStatus("status");
@@ -3747,46 +3755,41 @@ namespace StremioXbox
 
             try
             {
-                // A subtitle inside the video file first (timed to this exact release), the best of them by
-                // EmbeddedSubtitleRank ("Full" over SDH, text over image); a downloaded one only when the file
-                // has none in the language. Downloaded ones resolve later and call this again.
+                // A downloaded subtitle first, then a switch to the best one inside the file (EmbeddedSubtitleRank:
+                // "Full" over SDH, text over image) once the rest of the file is in memory; see
+                // _externalSubtitleLanguages for why. The one in the file right away only when it is already
+                // cached, or when no downloaded one in the language comes.
                 var tracks = item.TimedMetadataTracks;
                 var external = -1;
-                var embedded = -1;
-                var embeddedRank = int.MaxValue;
                 for (var i = 0; i < tracks.Count; i++)
                 {
-                    if (!IsSubtitleTrack(tracks[i]) || IsForcedSubtitle(tracks[i]))
+                    if (IsSubtitleTrack(tracks[i]) && !IsForcedSubtitle(tracks[i]) &&
+                        IsExternalSubtitle(tracks[i], out var externalLanguage) && LanguageMatches(externalLanguage, language))
                     {
-                        continue;
-                    }
-
-                    if (IsExternalSubtitle(tracks[i], out var externalLanguage))
-                    {
-                        if (external < 0 && LanguageMatches(externalLanguage, language))
-                        {
-                            external = i;
-                        }
-                    }
-                    else if (LanguageMatches(tracks[i].Language, language))
-                    {
-                        var rank = EmbeddedSubtitleRank(tracks[i]);
-                        if (rank < embeddedRank)
-                        {
-                            embedded = i;
-                            embeddedRank = rank;
-                        }
+                        external = i;
+                        break;
                     }
                 }
 
-                var pick = embedded >= 0 ? embedded : external;
+                var embedded = BestEmbeddedSubtitle(tracks, language);
+                var cached = _cache?.CachedToEnd == true;
+                var expectExternal = _externalSubtitlesPending > 0 &&
+                    _externalSubtitleLanguages.Values.Any(code => LanguageMatches(code, language));
+                if (external < 0 && embedded >= 0 && !cached && expectExternal && !_embeddedSubtitleAllowed)
+                {
+                    WaitForExternalSubtitles(item); // Falls back to the one in the file after a while.
+                    return;
+                }
+
+                var pick = embedded >= 0 && (cached || external < 0) ? embedded : external;
                 if (pick >= 0)
                 {
                     _subtitleAutoDone = true;
                     SelectSubtitle(item, pick, false);
-                    Log("info", "Subtitles chosen: " + DescribeSubtitle(tracks[pick]) + (embedded >= 0
-                        ? (external >= 0 ? " (in the file, preferred over the downloaded one)" : " (in the file)")
-                        : " (downloaded; none in the file in this language)"));
+                    _embeddedSwitchPending = pick == external && embedded >= 0;
+                    Log("info", "Subtitles chosen: " + DescribeSubtitle(tracks[pick]) + (pick == embedded
+                        ? (cached ? " (in the file, already in memory)" : " (in the file; no downloaded one in this language)")
+                        : (embedded >= 0 ? " (downloaded; switching to " + DescribeSubtitle(tracks[embedded]) + " in the file once it is in memory)" : " (downloaded)")));
                     if (_originalAudio)
                     {
                         AddOsdNote("English subtitles   ·   X to change");
@@ -3803,6 +3806,96 @@ namespace StremioXbox
         {
             language = null;
             return !string.IsNullOrEmpty(track.Label) && _externalSubtitleLanguages.TryGetValue(track.Label, out language);
+        }
+
+        // Downloaded subtitles load one by one after the file opens; give them a few seconds before settling
+        // for the subtitle inside the file.
+        private async void WaitForExternalSubtitles(MediaPlaybackItem item)
+        {
+            if (_subtitleWaiting)
+            {
+                return;
+            }
+
+            _subtitleWaiting = true;
+            var generation = _subtitleGeneration;
+            await Task.Delay(TimeSpan.FromSeconds(12));
+            if (generation != _subtitleGeneration || _mediaPlayer?.Source != item)
+            {
+                return;
+            }
+
+            _subtitleWaiting = false;
+            if (!_subtitleAutoDone && !_subtitleUserChoice)
+            {
+                Log("info", "No downloaded subtitle in the language yet; using the one in the file");
+                _embeddedSubtitleAllowed = true;
+                AutoSelectSubtitles(item);
+            }
+        }
+
+        // Every 5 s while a downloaded subtitle stands in: once everything from the playhead to the end of the
+        // file is in memory (files that fit the read-ahead: episodes, not big remuxes), the player's read-ahead
+        // for subtitle lines no longer waits on the network, so switch to the best one inside the file.
+        private void SwitchToEmbeddedSubtitleWhenCached()
+        {
+            if (!_embeddedSwitchPending)
+            {
+                return;
+            }
+
+            if (_subtitleUserChoice || _current == null || _restoreSubtitle != null)
+            {
+                _embeddedSwitchPending = false;
+                return;
+            }
+
+            var item = _mediaPlayer?.Source as MediaPlaybackItem;
+            if (item == null || _cache?.CachedToEnd != true)
+            {
+                return;
+            }
+
+            _embeddedSwitchPending = false;
+            try
+            {
+                var language = _originalAudio ? "en" : _current.SubtitlesLanguage;
+                var embedded = BestEmbeddedSubtitle(item.TimedMetadataTracks, language);
+                if (embedded >= 0)
+                {
+                    SelectSubtitle(item, embedded, false);
+                    Log("info", "Subtitles switched to the one in the file: " + DescribeSubtitle(item.TimedMetadataTracks[embedded]) +
+                        " (the rest of the file is in memory)");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("warn", "Subtitle switch to the file's failed: " + ex.Message);
+            }
+        }
+
+        // The best subtitle inside the video file in the language (not forced), or -1.
+        private int BestEmbeddedSubtitle(IReadOnlyList<TimedMetadataTrack> tracks, string language)
+        {
+            var best = -1;
+            var bestRank = int.MaxValue;
+            for (var i = 0; i < tracks.Count; i++)
+            {
+                if (!IsSubtitleTrack(tracks[i]) || IsForcedSubtitle(tracks[i]) || IsExternalSubtitle(tracks[i], out _) ||
+                    !LanguageMatches(tracks[i].Language, language))
+                {
+                    continue;
+                }
+
+                var rank = EmbeddedSubtitleRank(tracks[i]);
+                if (rank < bestRank)
+                {
+                    best = i;
+                    bestRank = rank;
+                }
+            }
+
+            return best;
         }
 
         // Lower is better among the file's own tracks in one language: a track named "Full" ("Full Subtitles",

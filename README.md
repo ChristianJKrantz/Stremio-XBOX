@@ -148,11 +148,12 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
   Commentary and audio description are never picked first. Subtitles in the language already spoken (English
   audio with English subtitles set in Stremio) stay off until you turn them on with X. A co-production listed under the wrong
   country can pick the other language; Y and X change it.
-- **Subtitles inside the video file can stutter 4K playback.** With one on, the Xbox player reads ahead
-  through the file for the next line; on a track with lines only for some scenes it gets so far ahead that
-  the picture can't keep up. So the player turns on a downloaded subtitle (from a subtitle addon) first, and
-  one inside the file only when no downloaded one in that language arrives. If a video stutters with
-  subtitles on, pick a downloaded one with X.
+- **Subtitles inside the video file can stutter playback.** With one on, the Xbox player reads ahead
+  through the whole file for the next line, faster than it downloads, and the picture can't keep up. So the
+  player turns on a downloaded subtitle (from a subtitle addon) first, and switches to the one inside the
+  file (a "Full" track first) once the rest of the file is in memory, which happens for episodes but not
+  for big remuxes. The one inside the file goes on right away only when no downloaded one in that language
+  arrives. If a video stutters with subtitles on, pick a downloaded one with X.
 - **Big remuxes need a fast link.** Debrid servers give each connection only 5-8 Mbps, so the player starts
   with 6 and adds more (up to 8) while the download is slower than the file's bitrate. TorBox refuses more
   than about 10 connections per server for one account and can block an address that keeps asking, so

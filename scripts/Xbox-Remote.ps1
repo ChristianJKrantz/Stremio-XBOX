@@ -5,6 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 press down,down,start
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 navigate '#/library'
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 log -Lines 50
+#   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 type 'abc'   (into the focused text field)
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 seek 877   (seconds, while a video plays)
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 eval 'location.hash'
 #   powershell -ExecutionPolicy Bypass -File scripts\Xbox-Remote.ps1 -Xbox 192.168.1.50 eval -File check.js
@@ -15,7 +16,7 @@
 # Windows for this account. It travels over the home network in plain HTTP, like Device Portal's own port 11080.
 param(
     [Parameter(Mandatory = $true)][string]$Xbox,
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet('ping', 'state', 'press', 'seek', 'focus', 'navigate', 'eval', 'log')][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet('ping', 'state', 'press', 'seek', 'focus', 'navigate', 'eval', 'type', 'log')][string]$Command,
     [Parameter(Position = 1)][string]$Value,
     [string]$File, # eval: run the script in this file (too long for a command line).
     [int]$Lines = 100,
@@ -83,6 +84,7 @@ switch ($Command) {
     'seek' { Show (Send 'POST' "/seek?to=$Value") }
     'focus' { Show (Send 'POST' '/eval' ('window.__sxFocus(' + (ConvertTo-Json $Value -Compress) + ')')) }
     'eval' { Show (Send 'POST' '/eval' $Value) }
+    'type' { Show (Send 'POST' '/type' $Value) }
     'press' {
         $buttons = @($Value -split '[,\s]+' | Where-Object { $_ })
         if (-not $buttons) { throw 'press needs one or more buttons, e.g. press down,a' }

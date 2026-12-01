@@ -868,6 +868,80 @@
         post({ type: 'textFocus', id: element.__sxField });
     }, true);
 
+    // What reached a text field while it had focus, logged a moment after typing pauses: counts and lengths
+    // only, never the text (it can be a password).
+    var typingStats = null;
+    var typingTimer = 0;
+
+    function startTypingStats(element) {
+        typingStats = {
+            el: element, name: element.name || element.type || element.tagName, start: (element.value || '').length,
+            keys: 0, ime: 0, blocked: 0, offTarget: 0, before: 0, inputs: 0, comp: 0,
+        };
+    }
+
+    function flushTypingStats(reason) {
+        clearTimeout(typingTimer);
+        var s = typingStats;
+        typingStats = null;
+        if (!s || s.keys + s.before + s.inputs + s.comp === 0) {
+            return s;
+        }
+        log('info', 'Typing in ' + s.name + ' (' + reason + '): ' + s.keys + ' keys (' + s.blocked + ' blocked, ' + s.ime +
+            ' IME, ' + s.offTarget + ' elsewhere), ' + s.before + ' beforeinput, ' + s.inputs + ' input, ' + s.comp +
+            ' composition; length ' + s.start + ' -> ' + (s.el.value || '').length + (s.el.isConnected ? '' : ', field removed from the page'));
+        return s;
+    }
+
+    function countTyping(field) {
+        if (!typingStats) {
+            var active = document.activeElement;
+            if (!isTyping(active)) {
+                return;
+            }
+            startTypingStats(active);
+        }
+        typingStats[field]++;
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(function () {
+            var s = flushTypingStats('pause');
+            if (s && s.el === document.activeElement) {
+                startTypingStats(s.el);
+            }
+        }, 2500);
+    }
+
+    document.addEventListener('focusin', function (event) {
+        if (isTyping(event.target) && (!typingStats || typingStats.el !== event.target)) {
+            flushTypingStats('moved to another field');
+            startTypingStats(event.target);
+        }
+    }, true);
+    document.addEventListener('focusout', function (event) {
+        if (typingStats && event.target === typingStats.el) {
+            flushTypingStats('left the field');
+        }
+    }, true);
+    window.addEventListener('keydown', function (event) {
+        if (event.isTrusted && (typingStats || isTyping(document.activeElement))) {
+            countTyping('keys');
+            if (event.keyCode === 229) {
+                typingStats.ime++;
+            }
+            if (event.target !== typingStats.el) {
+                typingStats.offTarget++;
+            }
+        }
+    }, true);
+    window.addEventListener('keydown', function (event) {
+        if (event.isTrusted && typingStats && event.defaultPrevented) {
+            typingStats.blocked++;
+        }
+    }, false);
+    window.addEventListener('beforeinput', function () { countTyping('before'); }, true);
+    window.addEventListener('input', function () { countTyping('inputs'); }, true);
+    window.addEventListener('compositionstart', function () { countTyping('comp'); }, true);
+
     function refocusField(id) {
         var element = textFields[id];
         if (!element || !element.isConnected) {

@@ -299,7 +299,31 @@ namespace StremioXbox
                 return "{\"result\":" + (string.IsNullOrEmpty(result) ? "null" : result) + "}";
             }
 
-            return "{\"error\":\"unknown command; try /ping, /state, /press/<button>, /seek?to=<s>, /navigate, /eval, /log\"}";
+            if (path == "/type")
+            {
+                // Trusted key presses into whatever the page has focused, as a keyboard would send them (for testing
+                // text fields; the Xbox's own on-screen keyboard cannot be driven from the PC).
+                if (_webView?.CoreWebView2 == null)
+                {
+                    return "{\"error\":\"the page is not ready\"}";
+                }
+
+                Log("info", "Remote: type " + request.Body.Length + " characters");
+                foreach (var ch in request.Body)
+                {
+                    var text = RemoteControl.Json(ch.ToString());
+                    var upper = char.ToUpperInvariant(ch);
+                    var keyCode = (upper >= 'A' && upper <= 'Z') || (ch >= '0' && ch <= '9') ? (int)upper : 0;
+                    var code = upper >= 'A' && upper <= 'Z' ? "Key" + upper : ch >= '0' && ch <= '9' ? "Digit" + ch : string.Empty;
+                    var common = ",\"key\":" + text + ",\"code\":" + RemoteControl.Json(code) + ",\"windowsVirtualKeyCode\":" + keyCode + ",\"nativeVirtualKeyCode\":" + keyCode;
+                    await _webView.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"text\":" + text + common + "}");
+                    await _webView.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyUp\"" + common + "}");
+                }
+
+                return "{\"typed\":" + request.Body.Length + "}";
+            }
+
+            return "{\"error\":\"unknown command; try /ping, /state, /press/<button>, /seek?to=<s>, /navigate, /eval, /type, /log\"}";
         }
 
         // The Audio & Subtitles panel as the viewer sees it: each column's items, the highlighted one (">")
@@ -881,7 +905,13 @@ namespace StremioXbox
                 if (_keyboardVisible != visible)
                 {
                     _keyboardVisible = visible;
-                    Log("info", "On-screen keyboard " + (visible ? "shown" : "hidden") + " (" + source + ")");
+                    // Where the keyboard's text can go: the native element with focus, and whether any text
+                    // landed in the hidden typing box instead of the page (its length only).
+                    var focused = Windows.UI.Xaml.Input.FocusManager.GetFocusedElement() as FrameworkElement;
+                    var where = focused == null ? "nothing" : (string.IsNullOrEmpty(focused.Name) ? focused.GetType().Name : focused.Name);
+                    Log("info", "On-screen keyboard " + (visible ? "shown" : "hidden") + " (" + source + "), focus on " + where +
+                        (ProxyText.Text.Length > 0 ? ", " + ProxyText.Text.Length + " characters went to the native box" : string.Empty));
+                    ProxyText.Text = string.Empty;
                 }
             });
         }

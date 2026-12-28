@@ -47,6 +47,7 @@ namespace StremioXbox
         private PlayRequest _current;
         private bool _nativePlayerEnabled = true;
         private bool _displayRequestActive;
+        private bool _inBackground;
         private DispatcherTimer _diagnosticsTimer;
         private long _fileSize; // From the probe; 0 until known.
         private bool _bitrateLogged;
@@ -147,6 +148,7 @@ namespace StremioXbox
         // D-pad / shoulder seeking: presses add up to a target that is applied once they stop.
         private TimeSpan? _scrubTarget;
         private int _scrubRepeats;
+        private double _lastScrubStep;
         private int _lastScrubTick;
         private DispatcherTimer _scrubTimer;
 
@@ -1167,7 +1169,7 @@ namespace StremioXbox
             StopPlayback(resetDisplay: false);
             _current = request;
             Log("info", "Native play: " + request);
-            Log("info", "Stream URL: " + request.Url);
+            _lastScrubStep = 0;
             _fileSize = 0;
             _bitrateLogged = false;
             _slowChecks = 0;
@@ -1382,6 +1384,26 @@ namespace StremioXbox
             LoadingPanel.Visibility = show && PlayerLayer.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        private void UpdateDisplayRequest(MediaPlaybackState state)
+        {
+            var active = !_inBackground && (state == MediaPlaybackState.Playing || state == MediaPlaybackState.Buffering);
+            if (active == _displayRequestActive)
+            {
+                return;
+            }
+
+            if (active)
+            {
+                _displayRequest.RequestActive();
+            }
+            else
+            {
+                _displayRequest.RequestRelease();
+            }
+
+            _displayRequestActive = active;
+        }
+
         private void OnPlaybackStateChanged(MediaPlaybackSession sender, object args)
         {
             _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
@@ -1391,6 +1413,12 @@ namespace StremioXbox
                     return;
                 }
 
+                if (_inBackground && sender.PlaybackState == MediaPlaybackState.Playing)
+                {
+                    _mediaPlayer.Pause();
+                }
+
+                UpdateDisplayRequest(sender.PlaybackState);
                 UpdateLoading();
                 ReportProgress(force: true);
                 if (Osd.Visibility == Visibility.Visible)
@@ -1674,9 +1702,16 @@ namespace StremioXbox
             {
                 try
                 {
-                    if (_mediaPlayer != null && !_starting && _mediaPlayer.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+                    _inBackground = true;
+                    _gamepad.Stop();
+                    UpdateDisplayRequest(MediaPlaybackState.None);
+                    if (_mediaPlayer != null)
                     {
-                        CommitScrub();
+                        if (!_starting)
+                        {
+                            CommitScrub();
+                        }
+
                         _mediaPlayer.Pause();
                         Log("info", "Paused: app went to the background");
                     }
@@ -1696,8 +1731,10 @@ namespace StremioXbox
 
         private void OnLeavingBackground(object sender, Windows.ApplicationModel.LeavingBackgroundEventArgs e)
         {
-            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.High, () =>
             {
+                _inBackground = false;
+                _gamepad.Start();
                 if (_mediaPlayer != null)
                 {
                     ShowOsd(); // Shows "Paused" and how to continue.
@@ -1736,6 +1773,12 @@ namespace StremioXbox
                 {
                     Log("error", "The stream's server could not be reached (3 tries)");
                     FailPlayback("Couldn't reach this stream's server. Try again in a moment, or pick another stream.");
+                    return;
+                }
+
+                if (probe != null && (probe.StatusCode == 404 || probe.StatusCode == 410))
+                {
+                    FailPlayback("This stream is no longer available. Pick another stream.");
                     return;
                 }
 
@@ -1800,8 +1843,14 @@ namespace StremioXbox
             item.AudioTracksChanged += (sender2, args2) => SelectInitialAudio(sender2, request, audioIndex);
             item.TimedMetadataTracksChanged += (sender2, args2) => _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
             {
+                if (_mediaPlayer?.Source != sender2)
+                {
+                    return;
+                }
+
                 LogSubtitleTracks(sender2);
                 AutoSelectSubtitles(sender2);
+                RefreshSubtitleMenu(sender2);
             });
             try
             {
@@ -2358,12 +2407,6 @@ namespace StremioXbox
                     return;
                 }
 
-                if (!_displayRequestActive)
-                {
-                    _displayRequest.RequestActive();
-                    _displayRequestActive = true;
-                }
-
                 var origin = await ResumeAsync(sender);
                 if (origin > TimeSpan.Zero && !_startOverRequested)
                 {
@@ -2403,14 +2446,14 @@ namespace StremioXbox
                     return;
                 }
 
-                if (!(reopened && _reopenWasPaused))
+                if (!_inBackground && !(reopened && _reopenWasPaused))
                 {
                     sender.Play();
                 }
 
                 // The restart seek (see RestartSeekAfterPlayAsync) jumps ahead and back once playback runs. Done
                 // in view it looked like the video skipping, so it runs muted, behind the loading screen.
-                if (restartSeek > 0)
+                if (restartSeek > 0 && !_inBackground)
                 {
                     var wasMuted = sender.IsMuted;
                     sender.IsMuted = true;
@@ -2546,6 +2589,8 @@ namespace StremioXbox
             }
 
             Interlocked.Increment(ref _subtitleLoads); // Subtitle downloads for this source stop.
+            _externalSubtitleLanguages.Clear();
+            _externalSubtitlesPending = 0;
             _starting = false;
             _reopening = false;
             _hasPlayed = false;
@@ -2580,11 +2625,7 @@ namespace StremioXbox
                 _webView.Visibility = Visibility.Visible;
             }
 
-            if (_displayRequestActive)
-            {
-                _displayRequest.RequestRelease();
-                _displayRequestActive = false;
-            }
+            UpdateDisplayRequest(MediaPlaybackState.None);
 
             if (resetDisplay)
             {
@@ -3312,9 +3353,14 @@ namespace StremioXbox
             var now = Environment.TickCount;
             if (accelerate)
             {
-                _scrubRepeats = unchecked(now - _lastScrubTick) < 250 ? _scrubRepeats + 1 : 0;
+                _scrubRepeats = _lastScrubStep == seconds && unchecked(now - _lastScrubTick) < 250 ? _scrubRepeats + 1 : 0;
+                _lastScrubStep = seconds;
                 _lastScrubTick = now;
                 seconds *= _scrubRepeats >= 24 ? 6 : _scrubRepeats >= 8 ? 3 : 1;
+            }
+            else
+            {
+                _lastScrubStep = 0;
             }
 
             var target = (_scrubTarget ?? session.Position) + TimeSpan.FromSeconds(seconds);
@@ -3326,7 +3372,7 @@ namespace StremioXbox
             var duration = session.NaturalDuration;
             if (duration > TimeSpan.Zero && target > duration - TimeSpan.FromSeconds(1))
             {
-                target = duration - TimeSpan.FromSeconds(1);
+                target = duration > TimeSpan.FromSeconds(1) ? duration - TimeSpan.FromSeconds(1) : TimeSpan.Zero;
             }
 
             _scrubTarget = target;
@@ -3356,7 +3402,8 @@ namespace StremioXbox
 
             _cache?.SeekStarted(true);
             session.Position = target.Value;
-            _lastProgressTick = 0; // Report the new position on the next tick.
+            _lastProgressTick = unchecked(Environment.TickCount - 10000);
+            _reportedPaused = null; // Save the new position even when seeking while paused.
             Log("info", "Seek to " + FormatTime(target.Value));
             if (Osd.Visibility == Visibility.Visible)
             {
@@ -3411,6 +3458,21 @@ namespace StremioXbox
             UpNext.Visibility = Visibility.Collapsed;
             SkipIntro.Visibility = Visibility.Collapsed;
             Osd.Visibility = Visibility.Collapsed;
+            RenderMenu();
+        }
+
+        private void RefreshSubtitleMenu(MediaPlaybackItem item)
+        {
+            if (TrackMenu.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
+            var previous = _menuColumns[SubtitleColumn];
+            var label = previous.ElementAtOrDefault(_menuIndexes[SubtitleColumn])?.Label;
+            var entries = SubtitleEntries(item);
+            _menuColumns[SubtitleColumn] = entries;
+            _menuIndexes[SubtitleColumn] = Math.Max(0, entries.FindIndex(entry => entry.Label == label));
             RenderMenu();
         }
 
@@ -4078,16 +4140,25 @@ namespace StremioXbox
             {
                 try
                 {
-                    using (var response = await SubtitleClient.GetAsync(uri).AsTask(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token))
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                    using (var response = await SubtitleClient.GetAsync(uri).AsTask(timeout.Token))
                     {
                         var status = (int)response.StatusCode;
                         if (response.IsSuccessStatusCode)
                         {
                             var buffer = await response.Content.ReadAsBufferAsync();
                             var bytes = new byte[buffer.Length];
-                            Windows.Storage.Streams.DataReader.FromBuffer(buffer).ReadBytes(bytes);
+                            using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer))
+                            {
+                                reader.ReadBytes(bytes);
+                            }
                             lock (_subtitleFiles)
                             {
+                                if (generation != Volatile.Read(ref _subtitleLoads))
+                                {
+                                    return null;
+                                }
+
                                 _subtitleFiles[uri.AbsoluteUri] = bytes;
                             }
 
@@ -4096,7 +4167,7 @@ namespace StremioXbox
 
                         if (status != 429 && status < 500)
                         {
-                            Log("warn", "Subtitle download " + status + ": " + uri.Host);
+                            LogAsync("warn", "Subtitle download " + status + ": " + uri.Host);
                             return null;
                         }
 
@@ -4108,7 +4179,7 @@ namespace StremioXbox
                 {
                     if (attempt == 4)
                     {
-                        Log("warn", "Subtitle download failed: " + uri.Host + " " + ex.Message);
+                        LogAsync("warn", "Subtitle download failed: " + uri.Host + " " + ex.Message);
                         return null;
                     }
 
@@ -4159,7 +4230,7 @@ namespace StremioXbox
                     return;
                 }
 
-                AddTimedText(source, TimedTextSource.CreateFromStream(stream), label);
+                AddTimedText(source, TimedTextSource.CreateFromStream(stream), label, generation);
             }
             catch (Exception ex)
             {
@@ -4172,7 +4243,7 @@ namespace StremioXbox
             }
         }
 
-        private void AddTimedText(MediaSource source, TimedTextSource timedText, string label)
+        private void AddTimedText(MediaSource source, TimedTextSource timedText, string label, int generation)
         {
                     timedText.Resolved += (sender, args) =>
                     {
@@ -4188,6 +4259,11 @@ namespace StremioXbox
 
                         _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
                         {
+                            if (generation != _subtitleLoads)
+                            {
+                                return;
+                            }
+
                             if (_externalSubtitlesPending > 0)
                             {
                                 _externalSubtitlesPending--;
@@ -4202,6 +4278,7 @@ namespace StremioXbox
                             if (_mediaPlayer?.Source is MediaPlaybackItem current)
                             {
                                 AutoSelectSubtitles(current);
+                                RefreshSubtitleMenu(current);
                             }
                         });
                     };

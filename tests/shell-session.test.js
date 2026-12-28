@@ -188,6 +188,8 @@ async function openPlayer() {
     posts = []; coreLog = [];
     await openPlayer();
     const prep2 = await waitFor(function () { return postsOf('preparing')[0]; }, 3000);
+    send({ type: 'player', event: 'ended', session: prep2.session - 1 });
+    check('D stale end cannot dismiss new loading screen', postsOf('playerIdle').length === 0, posts);
     send({ type: 'player', event: 'cancel', session: prep2.session });
     await sleep(6000);
     check('D cancelled stream never posts play', postsOf('play').length === 0, posts.map(function (p) { return p.type; }));
@@ -265,6 +267,45 @@ async function openPlayer() {
     check('H PC: Esc goes back', k.prevented && location.hash !== before, [k.prevented, before, location.hash]);
     k = fire('keydown', keyEvent('a', 65));
     check('H PC: other keys untouched', !k.prevented && !k.stopped, k);
+
+    // A subtitle provider can return headers immediately and then stall indefinitely.
+    sandbox.localStorage.getItem = function () {
+        return JSON.stringify({ addons: [
+            { transportUrl: 'https://broken.example/manifest.json', manifest: { resources: [null] } },
+            { transportUrl: 'https://slow.example/manifest.json', manifest: { resources: ['subtitles'] } }
+        ] });
+    };
+    let aborted = false;
+    sandbox.fetch = function (url, options) {
+        if (!url.startsWith('https://slow.example/')) { return Promise.reject(new Error('offline')); }
+        return Promise.resolve({ ok: true, json: function () {
+            return new Promise(function (_, reject) {
+                options.signal.addEventListener('abort', function () {
+                    aborted = true;
+                    reject(new Error('timeout'));
+                });
+            });
+        } });
+    };
+    posts = [];
+    await openPlayer();
+    const recovered = await waitFor(function () { return postsOf('play')[0]; }, 6500);
+    check('J stalled subtitle body aborted', aborted);
+    check('J playback continues after subtitle timeout', !!recovered);
+    if (recovered) { send({ type: 'player', event: 'stopped', session: recovered.session }); }
+
+    // Standalone videos have no catalog id, but still need subtitle filtering and limits.
+    posts = [];
+    const captions = ['a', 'a', 'b', 'c', 'd'].map(function (id) {
+        return { url: 'https://example.org/' + id + '.srt', lang: 'en' };
+    });
+    captions.push({ url: 'file:///ignored.srt', lang: 'fr' }, null);
+    const standalone = await encodeStream({ url: 'https://example.org/sample.mp4', subtitles: captions });
+    sandbox.history.pushState(null, '', '#/player/' + standalone);
+    const sample = await waitFor(function () { return postsOf('play')[0]; }, 3000);
+    check('K standalone captions are unique, valid and limited', sample &&
+        sample.subtitles.map(function (sub) { return sub.url.split('/').pop(); }).join() === 'a.srt,b.srt,c.srt', sample);
+    if (sample) { send({ type: 'player', event: 'stopped', session: sample.session }); }
 
     console.log(results.join('\n'));
     const failed = results.filter(function (r) { return r.indexOf('PASS') !== 0; }).length;

@@ -154,8 +154,23 @@
                 return { kind: 'modal', root: modals[i] };
             }
         }
+        var account = document.querySelector('[class*="nav-menu-container"]');
+        if (account) {
+            return { kind: 'account', root: account };
+        }
         var dropdown = document.querySelector('[class*="dropdown"][class*="open"]');
         return dropdown ? { kind: 'dropdown', root: dropdown } : null;
+    }
+
+    // The system asks for a synchronous Back decision. Keep it current when the page
+    // opens a popup without changing the URL, including menus opened with the cursor.
+    var lastHomeState;
+    function updateBackState() {
+        var home = isHome() && !openOverlay();
+        if (home !== lastHomeState) {
+            lastHomeState = home;
+            post({ type: 'route', home: home });
+        }
     }
 
     // The button that opens a dropdown: next to the open list, inside the same menu element.
@@ -181,7 +196,8 @@
             // Stremio's modals close on an Escape keydown at window level.
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
         } else {
-            var toggle = dropdownToggle(overlay.root);
+            var toggle = overlay.kind === 'account' ?
+                document.querySelector('[class*="nav-menu-popup-label"]') : dropdownToggle(overlay.root);
             if (toggle) {
                 toggle.click(); // Escape does not close Stremio's dropdowns; their button does.
                 setTimeout(function () {
@@ -204,7 +220,8 @@
     }
 
     function isCandidate(element) {
-        if (element.disabled || element.getAttribute('aria-hidden') === 'true') {
+        if (element.disabled || element.classList.contains('disabled') ||
+            element.getAttribute('aria-disabled') === 'true' || element.getAttribute('aria-hidden') === 'true') {
             return false;
         }
         if (typeof element.checkVisibility === 'function' &&
@@ -341,8 +358,9 @@
     }
 
     function restoreFocus(route) {
+        var start = highlighted;
         var saved = focusByRoute[routeKey(route)];
-        if (!saved && nativeNavigation && /^#\/detail\//.test(route)) {
+        if ((!saved || (!saved.href && !saved.text)) && nativeNavigation && /^#\/detail\//.test(route)) {
             focusFirstStream(route); // First visit: start on the first stream, as console apps do.
             return;
         }
@@ -355,7 +373,7 @@
         }
         var tries = 0;
         (function attempt() {
-            if (routeKey(location.hash) !== routeKey(route)) {
+            if (routeKey(location.hash) !== routeKey(route) || (highlighted !== start && highlighted && highlighted.isConnected)) {
                 return;
             }
             var found = null;
@@ -383,9 +401,11 @@
 
     // A title's page opens with nothing highlighted, so the first press went to the back arrow. Highlight the
     // first stream that plays here (not the "Buy on ..." links), or the first episode, once Stremio lists them.
-    // Same title page: Stremio adds the video id to a movie's detail route (#/detail/movie/tt1 becomes
-    // #/detail/movie/tt1/tt1) right after it opens, which ended the wait before any stream arrived.
+    // Movies can gain a video id after opening. Series use it to distinguish episodes.
     function sameDetail(a, b) {
+        if (/^#\/detail\/series\//.test(b)) {
+            return a.split('?')[0] === b.split('?')[0];
+        }
         var key = function (hash) { return String(hash || '').split('/').slice(0, 4).join('/'); };
         return key(a) === key(b);
     }
@@ -395,22 +415,25 @@
     function focusFirstStream(route) {
         var tries = 0;
         var start = highlighted;
-        (function attempt() {
+        var episodeSelected = /^#\/detail\/series\/[^/?]+\/[^/?]+/.test(route);
+        // Let the previous title's controls unmount before looking for the new ones.
+        setTimeout(function attempt() {
             if (!sameDetail(location.hash, route) || (highlighted && highlighted !== start && highlighted.isConnected && isCandidate(highlighted))) {
                 return; // Moved on, or the viewer already moved the highlight.
             }
             // Streams only (not the Trailer button, which also links to the player).
             var streams = Array.prototype.filter.call(document.querySelectorAll('a[href^="#/player/"]'), function (el) {
-                return !!el.closest('[class*="stream-container"]') && isCandidate(el);
+                return (el.closest('[class*="stream-container"]') || /(?:^|\s)stream-/.test(el.className)) && isCandidate(el);
             });
-            var episodes = streams.length ? [] : Array.prototype.filter.call(document.querySelectorAll('[class*="video-container"]'), isCandidate);
+            var episodes = streams.length || episodeSelected ? [] : Array.prototype.filter.call(
+                document.querySelectorAll('[class*="video-container"], [tabindex][class*=" video-"], [tabindex][class^="video-"]'), isCandidate);
             var first = streams[0] || episodes[0];
             if (first) {
                 setFocus(first, 'nearest');
             } else if (++tries < 100) {
                 setTimeout(attempt, 200); // Streams arrive from the addons later (Torrentio can take 10 s and more).
             }
-        })();
+        }, 180);
     }
 
     function focusFirstPoster(route) {
@@ -445,7 +468,9 @@
 
     function markHighlight(element) {
         setShield(true);
-        focusByRoute[routeKey(location.hash)] = describeForRestore(element);
+        if (!openOverlay()) {
+            focusByRoute[routeKey(location.hash)] = describeForRestore(element);
+        }
         var previous = document.querySelector('.' + FOCUS_CLASS);
         if (previous) {
             previous.classList.remove(FOCUS_CLASS, FOCUS_CLASS + '-zoom');
@@ -726,7 +751,7 @@
         }
     }
 
-        function move(direction) {
+    function move(direction) {
         var overlay = openOverlay();
         var scope = overlay ? overlay.root : document;
         var candidates = Array.prototype.filter.call(scope.querySelectorAll(FOCUSABLE), isCandidate);
@@ -734,10 +759,11 @@
             return;
         }
         var from = current();
-        if (from && overlay && !overlay.root.contains(from)) {
+        if (overlay && (!from || !overlay.root.contains(from))) {
             // A popup just opened: start inside it, on its selected item if it marks one.
             var selected = candidates.filter(function (el) { return /selected|checked|active/i.test(String(el.className)) || el.getAttribute('aria-selected') === 'true'; })[0];
-            setFocus(selected || candidates[0]);
+            var firstOption = overlay.kind === 'account' && overlay.root.querySelector('[class*="nav-menu-option"]');
+            setFocus(firstOption || selected || candidates[0]);
             return;
         }
         if (!from) {
@@ -755,6 +781,10 @@
             return;
         }
         var fromRect = from.getBoundingClientRect();
+        var verticalTab = (direction === 'up' || direction === 'down') && from.matches('a[class*="nav-tab"]');
+        if (verticalTab) {
+            candidates = candidates.filter(function (el) { return el.matches('a[class*="nav-tab"]'); });
+        }
         var best = null;
         var bestScore = Infinity;
         candidates.forEach(function (el) {
@@ -826,7 +856,7 @@
     }
 
     function rowOf(element) {
-        return element && element.closest ? element.closest('[class*="board-row"]') : null;
+        return element && element.closest ? element.closest('[class*="board-row"], [class*="meta-row"]') : null;
     }
 
     function isPoster(element) {
@@ -979,6 +1009,11 @@
         }
         var from = current();
         if (action === 'activate') {
+            var overlay = openOverlay();
+            if (overlay && (!from || !overlay.root.contains(from))) {
+                move('down');
+                return;
+            }
             if (from) {
                 if (isTyping(from)) {
                     // Ask the app first, so its focus pass happens before the field (and the keyboard) opens;
@@ -1008,7 +1043,7 @@
             }
             return;
         }
-        if (isTyping(from) && (action === 'left' || action === 'right')) {
+        if (isTyping(from) && from === document.activeElement && (action === 'left' || action === 'right')) {
             return; // Let the caret move inside text fields.
         }
         move(action);
@@ -1228,6 +1263,7 @@
         card.appendChild(body);
         root.appendChild(card);
         document.body.appendChild(root);
+        updateBackState();
         var first = root.querySelector('button');
         if (first) {
             setFocus(first, null, false);
@@ -1238,6 +1274,7 @@
         var root = document.getElementById('__sx-menu');
         if (root) {
             root.parentNode.removeChild(root);
+            updateBackState();
         }
         var back = optionsReturn;
         optionsReturn = null;
@@ -1265,7 +1302,7 @@
         if (keyboardNavigation && onKeyboardNavigation(event)) {
             return;
         }
-        if (Date.now() - lastKeyLog > 2000) {
+        if (!isTyping(event.target) && Date.now() - lastKeyLog > 2000) {
             lastKeyLog = Date.now();
             log('info', 'Key from WebView2: key=' + event.key + ' code=' + event.code + ' keyCode=' + event.keyCode);
         }
@@ -1417,8 +1454,9 @@
     }
 
     function providesSubtitles(manifest, type, id) {
-        var resources = (manifest && manifest.resources) || [];
+        var resources = manifest && Array.isArray(manifest.resources) ? manifest.resources : [];
         return resources.some(function (resource) {
+            if (!resource) { return false; }
             var name = typeof resource === 'string' ? resource : resource.name;
             if (name !== 'subtitles') {
                 return false;
@@ -1435,30 +1473,26 @@
         var controller = typeof AbortController === 'function' ? new AbortController() : null;
         var timer = setTimeout(function () { if (controller) { controller.abort(); } }, ms);
         return fetch(url, controller ? { signal: controller.signal } : {}).then(function (response) {
-            clearTimeout(timer);
             if (!response.ok) {
                 throw new Error('HTTP ' + response.status);
             }
             return response.json();
-        }, function (error) {
+        }).finally(function () {
             clearTimeout(timer);
-            throw error;
         });
     }
 
     // Returns [{url, lang, label}], subtitles bundled with the stream first, then addon results,
     // with the user's preferred subtitle language (Stremio setting) sorted to the top.
     function collectSubtitles(stream, type, videoId) {
-        var list = (stream.subtitles || []).filter(function (sub) { return sub && sub.url; }).map(function (sub) {
+        var bundled = Array.isArray(stream.subtitles) ? stream.subtitles : [];
+        var list = bundled.filter(function (sub) { return sub && typeof sub.url === 'string' && sub.url; }).map(function (sub) {
             return { url: sub.url, lang: sub.lang || '', label: (sub.lang || '?') + ' (stream)' };
         });
-        var profile = readProfile();
-        if (!profile || !type || !videoId) {
-            log('warn', 'Addon subtitles skipped: ' + (!profile ? 'no saved Stremio profile' : 'no title id in the player route'));
-            return Promise.resolve(list);
-        }
-        var addons = (profile.addons || []).filter(function (addon) {
-            return addon && addon.transportUrl && providesSubtitles(addon.manifest, type, videoId);
+        var profile = readProfile() || {};
+        var available = type && videoId && Array.isArray(profile.addons) ? profile.addons : [];
+        var addons = available.filter(function (addon) {
+            return addon && typeof addon.transportUrl === 'string' && addon.transportUrl && providesSubtitles(addon.manifest, type, videoId);
         });
         var requests = addons.map(function (addon) {
             var base = addon.transportUrl.replace(/\/manifest\.json$/, '');
@@ -1480,8 +1514,12 @@
             // so neither is cut by the limits below. Array.sort is stable, so addon order holds within each.
             var rank = function (sub) { return sub.lang === preferred ? 0 : /^(eng?|english)$/i.test(sub.lang) ? 1 : 2; };
             list.sort(function (a, b) { return rank(a) - rank(b); });
-            var perLanguage = {};
+            var perLanguage = Object.create(null);
+            var seen = new Set();
             var picked = list.filter(function (sub) {
+                if (typeof sub.url !== 'string' || !/^https?:\/\//i.test(sub.url) || seen.has(sub.url)) { return false; }
+                if (typeof sub.lang !== 'string') { sub.lang = ''; }
+                seen.add(sub.url);
                 perLanguage[sub.lang] = (perLanguage[sub.lang] || 0) + 1;
                 return perLanguage[sub.lang] <= MAX_PER_LANGUAGE;
             }).slice(0, MAX_SUBTITLES);
@@ -1757,6 +1795,7 @@
             playerAction('Ended');
         }
         Promise.all([s.loadRequested ? playerState() : Promise.resolve(null), stremioSettings()]).then(function (results) {
+            if (session !== s) { return; }
             var next = results[0] && results[0].nextVideo;
             var links = (next && next.deepLinks) || {};
             var target = !ended || results[1].bingeWatching !== false ? (links.player || links.metaDetailsStreams || null) : null;
@@ -1812,7 +1851,7 @@
             case 'next':
                 if (s) {
                     finishSession(s, message, message.event === 'ended');
-                } else {
+                } else if (!session) {
                     post({ type: 'playerIdle' });
                 }
                 break;
@@ -1880,7 +1919,10 @@
     }
 
     function onRouteChanged() {
-        post({ type: 'route', home: isHome() });
+        updateBackState();
+        if (routeKey(lastPageHash) !== routeKey(location.hash) && !/^#\/player\//.test(location.hash)) {
+            lastSpot = null; // Coordinates from the previous page can point to an unrelated control.
+        }
         restoreFocus(location.hash);
         var match = /^#\/player\/([^/?]+)/.exec(location.hash);
         if (!match) {
@@ -1905,8 +1947,12 @@
         var type = parts[3] || '';
         var videoId = parts[5] || parts[4] || '';
 
+        var playerRoute = location.hash;
         decodeStream(match[1]).then(function (stream) {
-            log('info', 'Stream: ' + JSON.stringify(stream).slice(0, 1500));
+            if (lastHandledStream !== match[1] || location.hash !== playerRoute) {
+                return;
+            }
+            log('info', 'Decoded stream for native playback');
 
             if (!nativePlayerEnabled) {
                 log('info', 'Native player is off; leaving playback to the web player.');
@@ -1986,6 +2032,11 @@
         log(gamepadHidden ? 'info' : 'warn', 'Gamepad hidden from Stremio Web (the app drives navigation): ' + gamepadHidden);
         if (host) {
             document.documentElement.classList.add('__sx-nav');
+            if (typeof MutationObserver === 'function') {
+                new MutationObserver(function () {
+                    if (isHome()) { updateBackState(); }
+                }).observe(document.body, { subtree: true, childList: true });
+            }
         }
         addFocusStyle();
         onRouteChanged();

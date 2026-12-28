@@ -15,6 +15,7 @@ namespace StremioXbox.Core
     public sealed class StreamProbe
     {
         public Uri FinalUrl { get; set; }
+        public int StatusCode { get; set; }
 
         public long Size { get; set; }
 
@@ -137,7 +138,8 @@ namespace StremioXbox.Core
         // for about an hour. 8 read-ahead connections and the urgent one stay under it; more never made the
         // download faster anyway (5-8 Mbps each, ~60 Mbps in all).
         public const int MaxConnections = 8;
-        private const int MinConnections = 4;
+        // Leave room for the urgent worker even on servers allowing just two concurrent reads.
+        private const int MinConnections = 1;
 
         public long Size { get; }
 
@@ -278,6 +280,7 @@ namespace StremioXbox.Core
                                 var probe = new StreamProbe
                                 {
                                     FinalUrl = uri,
+                                    StatusCode = code,
                                     Size = size,
                                     ContentType = headers.ContentType?.MediaType ?? string.Empty,
                                     AcceptsRanges = code == 206,
@@ -990,7 +993,8 @@ namespace StremioXbox.Core
                             using (var response = await _client.SendRequestAsync(request, HttpCompletionOption.ResponseHeadersRead).AsTask(stall.Token))
                             {
                                 var code = (int)response.StatusCode;
-                                if (code == 401 || code == 403 || code == 404 || code == 410)
+                                // Some CDNs reject a previously working range URL with 400 mid-stream.
+                                if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410)
                                 {
                                     throw new LinkExpiredException("HTTP " + code);
                                 }
@@ -1209,7 +1213,7 @@ namespace StremioXbox.Core
 
                 var probe = await ResolveAsync(_sourceUrl, _log);
                 _resolvedAt = DateTime.UtcNow;
-                if (probe?.FinalUrl != null)
+                if (probe?.FinalUrl != null && probe.AcceptsRanges && probe.Size == Size)
                 {
                     _url = probe.FinalUrl;
                 }
@@ -1260,7 +1264,7 @@ namespace StremioXbox.Core
                 var oldHost = _url?.Host;
                 var probe = await ResolveAsync(_sourceUrl, _log);
                 _resolvedAt = DateTime.UtcNow;
-                if (probe?.FinalUrl != null)
+                if (probe?.FinalUrl != null && probe.AcceptsRanges && probe.Size == Size)
                 {
                     _url = probe.FinalUrl;
                     _log(probe.FinalUrl.Host == oldHost ? "warn" : "info", probe.FinalUrl.Host == oldHost
@@ -1281,11 +1285,15 @@ namespace StremioXbox.Core
         private DateTime _stallResolvedAt = DateTime.MinValue;
 
         // The server said too many requests or connections: every connection pauses (Retry-After, else 3 s,
-        // at most 30 s), and once per 10 s one read-ahead connection stops for good, down to MinConnections.
+        // at most 30 s). Reduce concurrency once per backoff window, never once per failing worker.
         private TimeSpan Throttled(ThrottledException ex)
         {
             var pause = ex.RetryAfter ?? TimeSpan.FromSeconds(3);
-            if (pause > TimeSpan.FromSeconds(30))
+            if (pause < TimeSpan.FromSeconds(1))
+            {
+                pause = TimeSpan.FromSeconds(1);
+            }
+            else if (pause > TimeSpan.FromSeconds(30))
             {
                 pause = TimeSpan.FromSeconds(30);
             }
@@ -1299,7 +1307,7 @@ namespace StremioXbox.Core
                     _throttledUntil = until;
                 }
 
-                if (DateTime.UtcNow - _lastThrottleCut > TimeSpan.FromSeconds(10))
+                if (DateTime.UtcNow - _lastThrottleCut >= pause)
                 {
                     _lastThrottleCut = DateTime.UtcNow;
                     var fewer = string.Empty;

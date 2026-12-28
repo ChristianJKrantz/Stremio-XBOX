@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using System.Diagnostics;
 using Windows.Gaming.Input;
 using Windows.UI.Xaml;
 
@@ -38,7 +38,12 @@ namespace StremioXbox.Core
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         private uint _previous;
         private PadButton? _held;
-        private DateTime _nextRepeat;
+        private static readonly PadButton[] Buttons = (PadButton[])Enum.GetValues(typeof(PadButton));
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private TimeSpan _nextRepeat;
+        private bool _resuming;
+        private uint _suppressed;
+        private bool _horizontal;
 
         public GamepadInput()
         {
@@ -59,6 +64,14 @@ namespace StremioXbox.Core
             _timer.Start();
         }
 
+        public void Stop()
+        {
+            _timer.Stop();
+            _held = null;
+            _previous = 0;
+            _resuming = true;
+        }
+
         // Buttons that repeat while held: the directions and the triggers (rewind / fast-forward).
         private static bool Repeats(PadButton button)
         {
@@ -67,18 +80,42 @@ namespace StremioXbox.Core
 
         private void Poll()
         {
-            var pad = Gamepad.Gamepads.FirstOrDefault();
-            if (pad == null)
+            var pads = Gamepad.Gamepads;
+            if (pads.Count == 0)
             {
                 _previous = 0;
                 _held = null;
+                _suppressed = 0;
+                _resuming = false;
                 return;
             }
 
-            var reading = pad.GetCurrentReading();
+            var reading = pads[0].GetCurrentReading();
             var buttons = reading.Buttons;
             var stickX = StickIsCursor ? 0 : reading.LeftThumbstickX;
             var stickY = StickIsCursor ? 0 : reading.LeftThumbstickY;
+            const GamepadButtons dpad = GamepadButtons.DPadUp | GamepadButtons.DPadDown |
+                GamepadButtons.DPadLeft | GamepadButtons.DPadRight;
+            if ((buttons & dpad) != 0)
+            {
+                stickX = stickY = 0;
+            }
+
+            // Keep a diagonal tilt on one axis until the other clearly dominates.
+            var difference = Math.Abs(stickX) - Math.Abs(stickY);
+            if (!_held.HasValue || Math.Abs(difference) > 0.15)
+            {
+                _horizontal = difference > 0;
+            }
+
+            if (_horizontal)
+            {
+                stickY = 0;
+            }
+            else
+            {
+                stickX = 0;
+            }
             uint state = 0;
 
             void Set(PadButton button, bool on)
@@ -104,11 +141,21 @@ namespace StremioXbox.Core
             Set(PadButton.LeftTrigger, reading.LeftTrigger > TriggerThreshold);
             Set(PadButton.RightTrigger, reading.RightTrigger > TriggerThreshold);
 
-            var now = DateTime.UtcNow;
+            // Ignore only the buttons carried over from the system UI. A held
+            // trigger must not lock out every other button after resuming.
+            if (_resuming)
+            {
+                _suppressed = state;
+                _resuming = false;
+            }
+
+            _suppressed &= state;
+            state &= ~_suppressed;
+            var now = _clock.Elapsed;
             var newlyPressed = state & ~_previous;
             _previous = state;
 
-            foreach (PadButton button in Enum.GetValues(typeof(PadButton)))
+            foreach (var button in Buttons)
             {
                 if ((newlyPressed & (1u << (int)button)) == 0)
                 {

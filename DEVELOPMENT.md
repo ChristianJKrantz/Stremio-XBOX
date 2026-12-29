@@ -97,12 +97,30 @@ Local comparison with PLAY_SECONDS=300, COLD_MS=300, LIMIT=3, MBPS=9 and --large
 
 Xbox checks used a separate five-second MP4. Back cancelled a delayed startup, four alternating seeks reached their targets after playback began, and repeated sessions returned to Home. Sampled playback memory varied from 923 to 1,150 MB. This short test cannot rule out long-session leaks. The simulation still missed the playback target by 5.7 seconds.
 
+## v0.2.76
+
+The native menus send UI Automation notifications for highlighted rows. Background caption arrivals and repeated presses at a list boundary stay quiet. Xbox testing covered all seven settings, repeated 48-press sequences, switching between AAC Stereo and English captions, and returning to Off. The internal v0.2.75 build rebuilt all settings rows. Updating only the affected rows changed median remote command time from 1,098 to 1,074 ms over three sequences each. These measurements include transport and cannot establish a perceptible speedup. No audible Narrator check was performed.
+
+The cache now reserves one extra MiB for a secondary reader after consecutive reads reach halfway through a chunk outside the primary window. The memory test checks that an isolated probe does not trigger this behavior while the primary reader is active.
+
+The v0.2.74 five-minute simulation was repeated with separate timing for each reader. Every byte was verified and both runs peaked at 32 MiB of completed chunks. The shorter secondary waits came at the cost of more primary reads above 125 ms. The benchmark reads the two positions serially, so these figures do not measure actual video stalls.
+
+| Metric | v0.2.74 rerun | v0.2.76 |
+| --- | ---: | ---: |
+| Elapsed seconds | 305.907 | 305.884 |
+| Secondary read time in seconds | 23.417 | 1.374 |
+| Primary reads above 125 ms | 69 | 103 |
+| Worst primary read in ms | 283 | 282 |
+| Maximum lag in ms | 6,656 | 6,103 |
+| Requests / refusals | 481 / 9 | 482 / 9 |
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
 - Check subtitle synchronization options and the behavior of late captions during track switching.
 - Continue testing connection recovery with constrained and interrupted sources.
+- Measure stalls with independently paced readers and check native menu announcements with Narrator enabled.
 
 ## Hardware checks
 

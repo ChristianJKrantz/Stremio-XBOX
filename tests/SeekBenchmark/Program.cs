@@ -242,15 +242,22 @@ internal static class Program
             var peak = 0;
             var slow = 0;
             long worst = 0;
+            long secondaryTime = 0, secondaryWorst = 0, maxLag = 0, primaryTime = 0;
+            long firstRead = 0;
+            int late = 0;
             var clock = Stopwatch.StartNew();
             for (int i = 0; i < seconds * 16; i++)
             {
                 if (dual && i % 8 == 0)
                 {
-                    await ReadRange(cache, secondary + (long)i / 8 * 65536, 65536, "secondary cursor");
+                    var other = await ReadRange(cache, secondary + (long)i / 8 * 65536, 65536, "secondary cursor");
+                    secondaryTime += other;
+                    secondaryWorst = Math.Max(secondaryWorst, other);
                 }
 
                 var ms = await ReadRange(cache, position, mib, "high bitrate");
+                primaryTime += ms;
+                if (i == 0) firstRead = clock.ElapsedMilliseconds;
                 position += mib;
                 peak = Math.Max(peak, cache.ChunksInMemory);
                 if (pressure && peak > 32) throw new Exception("Pressure cache exceeded 32 MiB");
@@ -259,11 +266,15 @@ internal static class Program
                 worst = Math.Max(worst, ms);
                 if (ms > 125) slow++;
                 var delay = (i + 1) * 1000L / 16 - clock.ElapsedMilliseconds;
+                maxLag = Math.Max(maxLag, -delay);
+                if (delay < 0) late++;
                 if (delay > 0) await Task.Delay((int)delay);
                 if ((i + 1) % 480 == 0)
                     Console.WriteLine("{0} MiB verified, cached {1} MiB, slow reads {2}", i + 1, cache.ChunksInMemory, slow);
             }
 
+            Console.WriteLine("First MiB including secondary {0} ms, primary reads {1} ms, secondary reads {2} ms (worst {3} ms), late blocks {4}, max lag {5} ms",
+                firstRead, primaryTime, secondaryTime, secondaryWorst, late, maxLag);
             Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}, read-ahead workers {7}",
                 seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused, cache.Connections);
         }
@@ -373,6 +384,32 @@ internal static class Program
                 throw new Exception("Speculative downloads exceeded the constrained budget.");
             }
 
+            // A single probe must not start a second read-ahead stream.
+            const long other = 800L << 20;
+            var probe = ReadRange(cache, other, 64 * 1024, "isolated probe");
+            // Keep the decoder moving while the remote position waits for a cold connection.
+            var cursor = 640L << 20;
+            var deadline = Stopwatch.StartNew();
+            do
+            {
+                if (deadline.ElapsedMilliseconds > 15000) throw new TimeoutException("Probe stalled");
+                await ReadRange(cache, cursor, 4 << 20, "primary reader");
+                cursor += 4 << 20;
+                await Task.WhenAny(probe, Task.Delay(500));
+            } while (!probe.IsCompleted);
+            await probe;
+            await Task.Delay(550);
+            if (cache.IsAvailable(other + (1 << 20))) throw new Exception("Probe started prefetch");
+            for (var i = 1; i <= 9; i++)
+                await ReadRange(cache, other + i * 65536, 65536, "secondary reader");
+            var watch = Stopwatch.StartNew();
+            while (!cache.IsAvailable(other + (1 << 20)) && watch.ElapsedMilliseconds < 4000)
+                await Task.Delay(20);
+            if (!cache.IsAvailable(other + (1 << 20)) || cache.IsAvailable(other + (2 << 20)) ||
+                cache.ChunksInMemory > 32 || cache.PlayheadChunk >= 800)
+                throw new Exception("Expected one secondary chunk within the pressure budget");
+            await ReadRange(cache, other + (1 << 20), 65536, "prefetched secondary data");
+
             cache.SetMemoryPressure(false);
             await WaitForBuffer(cache, 64L << 20);
             if (cache.AheadBytes != normalAhead)
@@ -380,7 +417,7 @@ internal static class Program
                 throw new Exception("Read-ahead capacity was not restored.");
             }
 
-            await ReadRange(cache, 640L << 20, 2 << 20, "after pressure");
+            await ReadRange(cache, cursor, 2 << 20, "after pressure");
             Console.WriteLine("Cached MiB before/limited/restored: {0}/{1}/{2}. All data verified.", before, trimmed, cache.ChunksInMemory);
         }
     }

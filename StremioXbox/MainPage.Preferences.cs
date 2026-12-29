@@ -2,6 +2,7 @@ using System;
 using StremioXbox.Core;
 using Windows.UI;
 using Windows.UI.Xaml;
+using Windows.UI.Xaml.Automation.Peers;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Media;
 
@@ -9,6 +10,21 @@ namespace StremioXbox
 {
     public sealed partial class MainPage
     {
+        // Controller navigation highlights custom rows without moving WebView focus.
+        private void Announce(TextBlock source, string text, string activity)
+        {
+            try
+            {
+                var peer = FrameworkElementAutomationPeer.CreatePeerForElement(source);
+                peer?.RaiseNotificationEvent(AutomationNotificationKind.Other,
+                    AutomationNotificationProcessing.MostRecent, text, activity);
+            }
+            catch (Exception ex)
+            {
+                Log("warn", "Accessibility notification failed: " + ex.GetType().Name);
+            }
+        }
+
         private static readonly string[] PreferenceNames =
         {
             "Interface size", "D-pad seek", "Hide controls after", "External subtitles", "Playback statistics", "Motion", "Match frame rate"
@@ -63,6 +79,7 @@ namespace StremioXbox
 
         private void HandlePreferenceButton(PadButton button)
         {
+            var previous = _preferenceIndex;
             if (button == PadButton.Y || button == PadButton.View)
             {
                 Preferences.Visibility = Visibility.Collapsed;
@@ -72,7 +89,8 @@ namespace StremioXbox
             if (button == PadButton.Up || button == PadButton.Down)
             {
                 var next = _preferenceIndex + (button == PadButton.Down ? 1 : -1);
-                _preferenceIndex = Math.Max(0, Math.Min(PreferenceNames.Length - 1, next));
+                if (next < 0 || next >= PreferenceNames.Length) return;
+                _preferenceIndex = next;
             }
             else if (button == PadButton.Left || button == PadButton.Right || button == PadButton.A)
             {
@@ -118,16 +136,19 @@ namespace StremioXbox
                 return;
             }
 
-            RenderPreferences();
+            RenderPreferences(previous);
         }
 
-        private void RenderPreferences()
+        private void RenderPreferences(int previous = -1)
         {
-            PreferenceRows.Children.Clear();
+            var rows = PreferenceRows.Children;
+            var initialize = rows.Count != PreferenceNames.Length;
+            if (initialize) rows.Clear();
             PreferenceHelp.Text = PreferenceHints[_preferenceIndex];
             for (var i = 0; i < PreferenceNames.Length; i++)
             {
                 var selected = i == _preferenceIndex;
+                if (!initialize && previous >= 0 && !selected && i != previous) continue;
                 var row = new Grid();
                 var brush = new SolidColorBrush(selected ? Colors.White : Color.FromArgb(255, 215, 211, 230));
                 row.Children.Add(new TextBlock { Text = PreferenceNames[i], Foreground = brush, FontSize = 24 });
@@ -138,7 +159,7 @@ namespace StremioXbox
                     FontSize = 24,
                     HorizontalAlignment = HorizontalAlignment.Right
                 });
-                PreferenceRows.Children.Add(new Border
+                var border = new Border
                 {
                     Background = new SolidColorBrush(selected ? Color.FromArgb(255, 92, 62, 190) : Color.FromArgb(255, 37, 35, 52)),
                     BorderBrush = new SolidColorBrush(selected ? Colors.White : Colors.Transparent),
@@ -147,8 +168,13 @@ namespace StremioXbox
                     Margin = new Thickness(0, 4, 0, 4),
                     Padding = new Thickness(20, 16, 20, 16),
                     Child = row
-                });
+                };
+                if (initialize) rows.Add(border);
+                else rows[i] = border;
             }
+
+            Announce(PreferenceHelp, PreferenceNames[_preferenceIndex] + ", " + PreferenceValue(_preferenceIndex) +
+                ". " + (_preferenceIndex + 1) + " of " + PreferenceNames.Length + ". " + PreferenceHelp.Text, "Settings");
         }
     }
 }

@@ -73,6 +73,8 @@ namespace StremioXbox.Core
         private long _leadChunk; // The player's second cursor, if it reads in two places (see PickNextLocked).
         private long _lastReadChunk = -1;
         private long _pressureStart;
+        private long _secondaryEnd = -1;
+        private long _secondaryNext = -1;
         private long _frontChunk; // The furthest recent read (the playhead trails the reads by up to 3 s).
         private long _downloadedBytes;
         private long _waitedReads;
@@ -206,6 +208,7 @@ namespace StremioXbox.Core
                 }
 
                 _memoryPressure = constrained;
+                _secondaryEnd = _secondaryNext = -1;
                 if (constrained)
                 {
                     _pool.Clear();
@@ -404,6 +407,18 @@ namespace StremioXbox.Core
                     var copied = CopyAvailableLocked(chunk, offset, destination, destinationOffset, count);
                     if (copied > 0)
                     {
+                        // A slow, independent reader can sit outside the pressure window.
+                        // Confirm contiguous reads before reserving its next MiB.
+                        if (_memoryPressure && !_holdReadAhead && index > 0 && index < _chunkCount - PinnedTailChunks &&
+                            (index < _playheadChunk || index > ReadAheadEnd))
+                        {
+                            if (_secondaryEnd == position && offset >= ChunkSize / 2 && _secondaryNext != index + 1)
+                            {
+                                _secondaryNext = index + 1;
+                                Wake();
+                            }
+                            _secondaryEnd = position + copied;
+                        }
                         // Waits of a few ms happen on every read inside the chunk still arriving: only the
                         // ones long enough to matter are logged (the Views summary counts them all).
                         if (state != null && (DateTime.UtcNow - started).TotalMilliseconds >= 50 &&
@@ -656,6 +671,7 @@ namespace StremioXbox.Core
             lock (_lock)
             {
                 _recentReads.Clear();
+                _secondaryEnd = _secondaryNext = -1;
                 _tailProbe = -1;
                 _tailRun = 0;
                 _lastReadChunk = -1;
@@ -838,6 +854,10 @@ namespace StremioXbox.Core
             foreach (var chunk in _chunks.Values)
             {
                 var pinned = !_memoryPressure && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
+                if (_memoryPressure && chunk.Index == _secondaryNext && _recentReads.ContainsKey(chunk.Index - 1))
+                {
+                    continue;
+                }
                 if (chunk.Data != null && chunk.Waiters == 0 && !pinned && (chunk.Index < low || chunk.Index > high))
                 {
                     candidates.Add(chunk);
@@ -915,6 +935,13 @@ namespace StremioXbox.Core
                 {
                     near = far;
                 }
+            }
+
+            if (_memoryPressure && !_holdReadAhead && _secondaryNext >= 0 &&
+                _recentReads.ContainsKey(_secondaryNext - 1) &&
+                FirstMissingLocked(_secondaryNext, _secondaryNext) >= 0)
+            {
+                near = _secondaryNext;
             }
 
             if (near < 0)

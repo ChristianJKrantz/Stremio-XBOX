@@ -4,7 +4,7 @@
 
 ### Stremio on Xbox, the way your TV and soundbar were meant to play it.
 
-**4K · HDR10 · Dolby Vision · Dolby Atmos · 100+ GB remuxes without a stutter**
+**4K · HDR10 · Dolby Vision · Dolby Atmos · Adaptive buffering for large remuxes**
 
 [![Xbox Series X|S](https://img.shields.io/badge/Xbox-Series%20X%7CS-107C10?style=for-the-badge&logo=xbox&logoColor=white)](#-install)
 [![Dev Mode](https://img.shields.io/badge/Dev%20Mode-UWP-5C2D91?style=for-the-badge)](#-install)
@@ -21,8 +21,7 @@
 ---
 
 Stremio Web in a controller-first Xbox app. Direct streams (debrid links like TorBox via AIOStreams)
-skip the browser player and go straight to the Xbox's own media pipeline: real HDR, real Atmos, and
-huge files that just play.
+use the Xbox media player. Available video and audio modes depend on the file, the console settings and the connected display or receiver.
 
 > Unofficial. Not affiliated with or endorsed by Stremio.
 
@@ -37,13 +36,13 @@ huge files that just play.
 <td width="50%" valign="top">
 
 **🎬 Native player**<br>
-Hardware decoding through the Xbox's own media pipeline. 4K at the file's real frame rate.
+Hardware decoding with automatic display mode selection for compatible TVs, including 4K and refresh rate matching.
 
 </td>
 <td width="50%" valign="top">
 
 **🌈 HDR10 & Dolby Vision (Profile 5)**<br>
-The TV switches into the right mode per file, automatically. DoVi 7/8 play as HDR10.
+The app requests a compatible HDR mode when the source and display support it. Profile 7 or 8 files can fall back to HDR10 when they include a compatible base layer.
 
 </td>
 </tr>
@@ -51,13 +50,13 @@ The TV switches into the right mode per file, automatically. DoVi 7/8 play as HD
 <td width="50%" valign="top">
 
 **🔊 Dolby Atmos, DD+, AC3**<br>
-Passed through untouched to your soundbar or AVR.
+Select a compatible audio track during playback. The Xbox and receiver determine the final output format.
 
 </td>
 <td width="50%" valign="top">
 
 **🚀 Custom read buffer**<br>
-6 parallel connections (up to 8) and up to 768 MB of RAM read-ahead that follows the playhead. Built for remuxes that make other players choke.
+Up to 768 MiB of read-ahead for large remuxes. The app adjusts its connection count to server limits and trims the cache when memory runs low.
 
 </td>
 </tr>
@@ -109,35 +108,18 @@ A friendly screen with retry when the Xbox is offline, an automatic reload if th
 
 **🔥 How the read buffer works**
 
-Windows' media player reads a network stream one request at a time, and on large MKVs it keeps
-jumping to a position far ahead of playback that the download can't keep up with. Every wait
-freezes the picture. Stremio-XBOX puts its own cache in between:
+The player may read two parts of a video at once, for example when fetching an index or a subtitle during playback. For compatible HTTP range sources, the app buffers data in memory and verifies the returned byte range before sending it to the decoder.
 
-- 6 parallel HTTP range connections (up to 8 when the file needs it): 1 MB pieces next to the playhead,
-  so playback starts fast, and up to 16 MB per request further ahead, so the debrid server sees few requests
-- up to 768 MB of read-ahead in RAM, anchored on where playback actually is, and fed in both places when
-  the Xbox player reads a remux at two spots at once
-- a quick seek right after playback starts that stops the player's far-ahead reads, which was the
-  real cause of stutter on 80+ GB files
-- polite to the debrid service: when its server says "too many" (HTTP 429) every connection waits and one
-  closes, and a server that stops answering gets one fresh link a minute, not a flood of retries
+- The app starts with six read-ahead connections by default and can increase to eight. A separate worker handles urgent reads and can help refill a low buffer when connections are limited.
+- Requests cover up to 16 MiB. After a seek, the cache prioritizes the new position and cancels obsolete downloads.
+- When the server returns HTTP 429, the player pauses requests and reduces concurrency. It also limits how often it refreshes a stalled link.
+- The normal read-ahead budget depends on available memory. Under memory pressure the cache targets 32 MiB of completed chunks.
 
-
-## ⚡ Why not just use Edge?
-
-| | Edge / web player | **Stremio-XBOX** |
-| --- | :---: | :---: |
-| MKV · HEVC (x265) | ❌ "Stream is not supported" | ✅ Plays natively |
-| 4K HDR10 · Dolby Vision | ❌ No mode switching | ✅ Auto resolution, refresh rate, HDR |
-| Dolby Atmos · DD+ | ❌ Downmixed or silent | ✅ Bitstream passthrough |
-| 100+ GB remuxes | ❌ Buffering, stutter | ✅ Smooth |
-| Controller | ❌ Mouse-mode cursor | ✅ D-pad, back, cursor, keyboard |
+File size alone doesn't predict smooth playback. Peak bitrate, network latency and server limits all matter. Turn on **Playback statistics** in the Xbox app settings to check the buffer during playback.
 
 ## ⚠️ Known limitations
 
-- **Dolby Vision Profile 7 / 8 play as HDR10.** The Xbox's decoder only outputs DV for Profile 5, and
-  turning 7/8 into 5 would mean re-encoding the video, so an app can't change this. The player says so
-  on screen when a DV release plays as HDR10. Pick a Profile 5 (often WEB-DL) stream for real DV.
+- **Dolby Vision output depends on the stream and display.** For Dolby Vision, try a Profile 5 source on a compatible setup. The app does not convert other profiles to Profile 5.
 - **Dolby TrueHD can be silent on Xbox, and DTS-HD has no sound at all.** Both come from Blu-ray remuxes.
   When a file also has another track in the same language, the player starts on that one instead (Y still
   offers them). When one of them is the only track, it tells you, so you can pick another stream.
@@ -186,6 +168,8 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
 <sub>Cursor mode: stick moves, A clicks, right stick scrolls.</sub>
 
 Press **Y** while browsing to adjust interface size (60–125%), D-pad seek distance, how long playback controls stay on screen, external subtitles and playback statistics. Settings are saved on this Xbox. With statistics enabled, press ▲ during playback to see the video format, average bitrate and buffered data when available.
+
+The native settings and track menus send screen-reader notifications when you move the highlight. Use X for subtitles and Y for audio while a video is playing.
 
 Under **Motion**, choose **System** to follow the console animation setting or **Reduced** for instant scrolling without poster zoom, menu transitions or player overlay fades. This preference only affects Stremio.
 
@@ -261,6 +245,7 @@ Local checks run without an Xbox.
   simulated debrid server, timing seeks and checking every byte. Set `MBPS` and `COLD_MS` to change the
   server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
 - Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
+- Append `-- --throttle` to check shared HTTP 429 backoff, `-- --cancel` to test stalled connections or `-- --large --edges` to check reads near the end of a large file. Set `TRACE_RANGES=1` to print request offsets and timing.
 - Append `-- --subtitles` to check caption size limits, stalled transfers and cancellation during retry delays.
 - Append `-- --small-reads` to time 8,192 cached 4 KiB reads, including byte verification.
 - Append `-- --large` to cross 2, 4, 32, 100 and 128 GiB offsets in a generated stream, then read at 16 MiB/s for `PLAY_SECONDS` (default 60). Add `--pressure` for a 32 MiB cache and `--dual` for a slower reader 150 MiB behind the video. Add `--reverse` to put that reader ahead so the positions cross. The benchmark generates only requested ranges.

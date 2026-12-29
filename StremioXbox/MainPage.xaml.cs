@@ -1143,6 +1143,7 @@ namespace StremioXbox
 
             ToastText.Text = text;
             Toast.Visibility = Visibility.Visible;
+            Announce(ToastText, text, "Status");
             _toastTimer.Stop();
             _toastTimer.Interval = TimeSpan.FromSeconds(seconds);
             _toastTimer.Start();
@@ -3703,7 +3704,7 @@ namespace StremioXbox
             var entries = SubtitleEntries(item);
             _menuColumns[SubtitleColumn] = entries;
             _menuIndexes[SubtitleColumn] = Math.Max(0, entries.FindIndex(entry => entry.Subtitle == focused));
-            RenderMenu();
+            RenderMenu(SubtitleColumn, announce: false);
         }
 
         private void DismissTrackMenu()
@@ -3722,10 +3723,19 @@ namespace StremioXbox
             _menuColumns[SubtitleColumn] = null;
         }
 
-        private void RenderMenu()
+        private void RenderMenu(int changedColumn = -1, bool announce = true)
         {
-            RenderColumn(AudioColumn, AudioItems, AudioHeader, AudioPosition, "No audio tracks reported");
-            RenderColumn(SubtitleColumn, SubtitleItems, SubtitleHeader, SubtitlePosition, string.Empty);
+            if (changedColumn != SubtitleColumn)
+                RenderColumn(AudioColumn, AudioItems, AudioHeader, AudioPosition, "No audio tracks reported");
+            if (changedColumn != AudioColumn)
+                RenderColumn(SubtitleColumn, SubtitleItems, SubtitleHeader, SubtitlePosition, string.Empty);
+            var entries = _menuColumns[_menuColumn];
+            if (!announce || entries.Count == 0) return;
+            var index = _menuIndexes[_menuColumn];
+            var entry = entries[index];
+            var audio = _menuColumn == AudioColumn;
+            Announce(audio ? AudioHeader : SubtitleHeader, (audio ? "Audio, " : "Subtitles, ") +
+                entry.Label + (entry.Selected ? ", selected" : "") + ". " + (index + 1) + " of " + entries.Count, "Tracks");
         }
 
         private void RenderColumn(int column, StackPanel items, TextBlock header, TextBlock position, string emptyText)
@@ -3874,8 +3884,10 @@ namespace StremioXbox
                 return;
             }
 
-            _menuIndexes[_menuColumn] = Math.Max(0, Math.Min(entries.Count - 1, _menuIndexes[_menuColumn] + delta));
-            RenderMenu();
+            var next = Math.Max(0, Math.Min(entries.Count - 1, _menuIndexes[_menuColumn] + delta));
+            if (next == _menuIndexes[_menuColumn]) return;
+            _menuIndexes[_menuColumn] = next;
+            RenderMenu(_menuColumn);
         }
 
         private List<MenuEntry> AudioEntries(MediaPlaybackItem item)

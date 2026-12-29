@@ -744,6 +744,7 @@ namespace StremioXbox.Core
                 _log("info", "Read-ahead window moved: chunk " + _playheadChunk + " -> " + trailing);
             }
 
+            if (_memoryPressure && _connectionCeiling == 2 && trailing != _playheadChunk) Wake();
             _playheadChunk = trailing;
             if (_holdReadAhead && jumped && trailing > 16)
             {
@@ -944,6 +945,16 @@ namespace StremioXbox.Core
                 near = _secondaryNext;
             }
 
+            // Leave a small gap at the far edge until one useful range fits.
+            // Decoder waits, secondary reads and the final range bypass this rule.
+            if (_memoryPressure && _connectionCeiling == 2 && near != _secondaryNext &&
+                near >= _playheadChunk + 20 && last < _chunkCount - 1 && last - near + 1 < 7 &&
+                _recentReads.TryGetValue(_lastReadChunk, out var readAt) &&
+                unchecked((uint)(Environment.TickCount - readAt)) < 1000)
+            {
+                return null;
+            }
+
             if (near < 0)
             {
                 return null;
@@ -1064,10 +1075,10 @@ namespace StremioXbox.Core
                 List<Chunk> run = null;
                 lock (_lock)
                 {
-                    // With only one prefetch worker left, lend the spare connection
+                    // With few prefetch workers left, lend the spare connection
                     // to sequential playback unless the server refused that pair.
                     if (urgentOnly && _singleConnection) return;
-                    var spare = urgentOnly && (_connectionCeiling != 1 || _holdReadAhead ||
+                    var spare = urgentOnly && (_connectionCeiling > 2 || _holdReadAhead ||
                         _recentReads.Count < 3 || FirstMissingLocked(_pressureStart,
                             Math.Min(_chunkCount - 1, _pressureStart + 24)) < 0);
                     var chunk = _disposed ? null : PickNextLocked(spare);
@@ -1085,7 +1096,7 @@ namespace StremioXbox.Core
                         // can cost more than the transfer. Keep urgent reads independent.
                         if (!spare && _connectionCeiling <= 3 && !_holdReadAhead && chunk.Index >= _playheadChunk)
                         {
-                            most = _connectionCeiling <= 2 && !_singleConnection ? 12 : 8;
+                            most = _connectionCeiling == 1 && !_singleConnection ? 12 : 8;
                         }
                         var last = Math.Min(_chunkCount - 1, ReadAheadEnd);
                         for (var i = chunk.Index + 1; run.Count < most && i <= last; i++)
@@ -1149,6 +1160,23 @@ namespace StremioXbox.Core
                 Exception last = null;
                 for (var attempt = 1; attempt <= MaxAttempts && !mine.IsCancellationRequested && done < run.Count; attempt++)
                 {
+                    // A different connection can extend Retry-After while this range
+                    // is waiting to retry. Check again before each network attempt.
+                    try
+                    {
+                        while (true)
+                        {
+                            TimeSpan remaining;
+                            lock (_lock) remaining = _throttledUntil - DateTime.UtcNow;
+                            if (remaining.TotalMilliseconds < 1) break;
+                            await Task.Delay(remaining, mine);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
                     var started = DateTime.UtcNow;
                     var first = run[done];
                     lock (_lock)
@@ -1195,7 +1223,13 @@ namespace StremioXbox.Core
                                 }
 
                                 using (var input = await response.Content.ReadAsInputStreamAsync().AsTask(stall.Token))
+                                // A seek can race a WinRT partial read and strand its worker.
+                                // Let that block return normally, with a short deadline if it
+                                // stops arriving. Closing playback still cancels immediately.
+                                using (var body = CancellationTokenSource.CreateLinkedTokenSource(token))
+                                using (mine.Register(() => body.CancelAfter(150)))
                                 {
+                                    stall.CancelAfter(Timeout.Infinite);
                                     while (done < run.Count)
                                     {
                                         var chunk = run[done];
@@ -1204,9 +1238,11 @@ namespace StremioXbox.Core
                                         var offset = 0;
                                         while (offset < length)
                                         {
-                                            stall.CancelAfter(StallTimeout);
+                                            body.CancelAfter(StallTimeout);
+                                            mine.ThrowIfCancellationRequested();
                                             var target = buffer.AsBuffer(offset, 0, length - offset);
-                                            var result = await input.ReadAsync(target, (uint)(length - offset), InputStreamOptions.Partial).AsTask(stall.Token);
+                                            var result = await input.ReadAsync(target, (uint)(length - offset), InputStreamOptions.Partial).AsTask(body.Token);
+                                            mine.ThrowIfCancellationRequested();
                                             if (result.Length == 0)
                                             {
                                                 throw new InvalidOperationException("connection closed after " + offset + " bytes of chunk " + chunk.Index);
@@ -1246,7 +1282,7 @@ namespace StremioXbox.Core
                     {
                         break; // Closing, or a seek made these chunks stale.
                     }
-                    catch (Exception) when (stall.IsCancellationRequested)
+                    catch (Exception ex) when (stall.IsCancellationRequested || ex is OperationCanceledException)
                     {
                         last = new TimeoutException("no data for " + StallTimeout.TotalSeconds + " s");
                         _log("warn", "Chunk " + run[done].Index + " attempt " + attempt + ": no data for " + StallTimeout.TotalSeconds + " s; retrying");
@@ -1271,20 +1307,12 @@ namespace StremioXbox.Core
                             attempt--;
                         }
 
-                        var pause = Throttled(ex);
+                        Throttled(ex);
                         // Return the rejected range to the queue so a retiring worker
                         // can exit before the next wave of requests.
                         if (Volatile.Read(ref _retiring) > 0 || (urgentOnly && Volatile.Read(ref _singleConnection)))
                         {
                             cancel.Cancel();
-                            break;
-                        }
-                        try
-                        {
-                            await Task.Delay(pause, mine);
-                        }
-                        catch (OperationCanceledException)
-                        {
                             break;
                         }
                     }
@@ -1496,7 +1524,7 @@ namespace StremioXbox.Core
 
         // The server said too many requests or connections: every connection pauses (Retry-After, else 3 s,
         // at most 30 s). Reduce concurrency once per backoff window, never once per failing worker.
-        private TimeSpan Throttled(ThrottledException ex)
+        private void Throttled(ThrottledException ex)
         {
             var pause = ex.RetryAfter ?? TimeSpan.FromSeconds(3);
             if (pause < TimeSpan.FromSeconds(1))
@@ -1532,9 +1560,9 @@ namespace StremioXbox.Core
                     // on a transient overlap immediately after a seek.
                     if (_connections > MinConnections && (_connections > 3 || !draining))
                     {
-                        // At two slots the urgent worker is also a prefetcher. Count
-                        // it now instead of waiting for a third request to be refused.
-                        var retire = _connections == 3 ? 2 : 1;
+                        // For small pools include the urgent worker in the limit.
+                        // It can also refill the buffer when the decoder is catching up.
+                        var retire = _connections == 4 ? 2 : 1;
                         _connections -= retire;
                         _connectionCeiling = _connections;
                         Interlocked.Add(ref _retiring, retire);
@@ -1550,7 +1578,6 @@ namespace StremioXbox.Core
                 _log("warn", note);
             }
 
-            return pause;
         }
 
         private bool TryRetire()

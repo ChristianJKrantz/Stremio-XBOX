@@ -114,13 +114,32 @@ The v0.2.74 five-minute simulation was repeated with separate timing for each re
 | Maximum lag in ms | 6,656 | 6,103 |
 | Requests / refusals | 481 / 9 | 482 / 9 |
 
+## v0.2.79
+
+The cache counts the urgent worker toward a small connection pool, waits for the latest Retry-After deadline and groups reads near the end of a full pressure window. The benchmark now supports independently paced readers with --parallel. Versions 0.2.77 and 0.2.78 were internal test builds.
+
+During rapid seeks, traces showed a worker could stop taking work during cancellation of an active range. A seek now allows the current partial read up to 150 ms to return, discarding its data if obsolete. Closing playback still cancels immediately. In six instrumented 256 MiB runs, two earlier runs took 17.238 and 34.463 seconds against a 16-second target. All six revised runs finished within 26 ms of target. The --handoff test interrupts 16 alternating active and stalled transfers with one regular worker, then checks that speculative data arrives and verifies its contents.
+
+Xbox checks used a five-second MP4 and a delayed startup request. Back returned to idle in 132 ms including remote polling. Eight alternating seeks reached one and three seconds. The paused track menu retained focus across audio and subtitle columns. Throttling and worker recovery were exercised on the local HTTP server.
+
+With LIMIT=3, MBPS=9, COLD_MS=300 and PLAY_SECONDS=300, run SeekBenchmark with --large --pressure --parallel --reverse. Both local runs verified 4,800 MiB of video and 600 independent secondary blocks. The revised build used more requests to keep pace. Eight blocks still missed their nominal deadlines. These are reader timings, not dropped-frame measurements.
+
+| Metric | v0.2.76 | v0.2.79 |
+| --- | ---: | ---: |
+| Elapsed seconds | 305.344 | 300.003 |
+| Video reads above 125 ms | 101 | 0 |
+| Worst video read in ms | 295 | 110 |
+| Maximum lag in ms | 5,656 | 187 |
+| Requests / refusals | 471 / 9 | 756 / 8 |
+| Peak cached MiB | 32 | 32 |
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
 - Check subtitle synchronization options and the behavior of late captions during track switching.
 - Continue testing connection recovery with constrained and interrupted sources.
-- Measure stalls with independently paced readers and check native menu announcements with Narrator enabled.
+- Check native menu announcements with Narrator enabled and compare simulated reader delays with video stalls on hardware.
 
 ## Hardware checks
 

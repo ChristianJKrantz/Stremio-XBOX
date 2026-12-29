@@ -110,7 +110,7 @@ A friendly screen with retry when the Xbox is offline, an automatic reload if th
 
 The player may read two parts of a video at once, for example when fetching an index or a subtitle during playback. For compatible HTTP range sources, the app buffers data in memory and verifies the returned byte range before sending it to the decoder.
 
-- The app starts with six read-ahead connections by default and can increase to eight. A separate worker handles urgent reads and can help refill a low buffer when connections are limited.
+- The app starts with six read-ahead connections by default and can increase to eight. A separate worker handles urgent reads. When the server limits concurrency, the app counts that worker toward the small connection pool and lets it help refill a low buffer.
 - Requests cover up to 16 MiB. After a seek, the cache prioritizes the new position and cancels obsolete downloads.
 - When the server returns HTTP 429, the player pauses requests and reduces concurrency. It also limits how often it refreshes a stalled link.
 - The normal read-ahead budget depends on available memory. Under memory pressure the cache targets 32 MiB of completed chunks.
@@ -245,10 +245,11 @@ Local checks run without an Xbox.
   simulated debrid server, timing seeks and checking every byte. Set `MBPS` and `COLD_MS` to change the
   server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
 - Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
-- Append `-- --throttle` to check shared HTTP 429 backoff, `-- --cancel` to test stalled connections or `-- --large --edges` to check reads near the end of a large file. Set `TRACE_RANGES=1` to print request offsets and timing.
+- Append `-- --throttle` to check overlapping HTTP 429 delays, `-- --cancel` to test shutdown with stalled connections, `-- --handoff` to verify read-ahead survives seeks during active and stalled transfers, or `-- --large --edges` to check reads near the end of a large file. Set `TRACE_RANGES=1` to print request offsets and timing.
 - Append `-- --subtitles` to check caption size limits, stalled transfers and cancellation during retry delays.
 - Append `-- --small-reads` to time 8,192 cached 4 KiB reads, including byte verification.
 - Append `-- --large` to cross 2, 4, 32, 100 and 128 GiB offsets in a generated stream, then read at 16 MiB/s for `PLAY_SECONDS` (default 60). Add `--pressure` for a 32 MiB cache and `--dual` for a slower reader 150 MiB behind the video. Add `--reverse` to put that reader ahead so the positions cross. The benchmark generates only requested ranges.
+- Use `--parallel` in place of `--dual` to schedule the second reader independently at 64 KiB every 500 ms. The benchmark reports video completion separately from the time both readers finish. A late block means the read missed its 16 MiB/s deadline. This is a network simulation and does not measure frames dropped on Xbox.
 - `dotnet run -c Release --project tests/AudioChoiceTests` checks track and language selection.
 - `dotnet run -c Release --project tests/GamepadInputTests` simulates held buttons, stick input and controller handoff.
 - `dotnet run -c Release --project tests/DisplayModeTests` simulates refresh-rate matching, HDR fallback and overlapping HDMI requests.

@@ -23,6 +23,7 @@ internal static class Program
     private static readonly int Limit = int.Parse(Environment.GetEnvironmentVariable("LIMIT") ?? "0"); // Connections the server allows (0 = any).
     private static int _requests;
     private static int _active;
+    private static long _busyTicks;
     private static int _refused;
 
     // Mix high offset bits too. The same byte within two different GiB ranges must not
@@ -30,8 +31,11 @@ internal static class Program
     private static byte At(long p) => (byte)((p * 31) ^ (p >> 8) ^ (p >> 16) ^ (p >> 24) ^ (p >> 32) ^ (p >> 40));
 
     private static int _faults;
-    private static long _pauseStart = -1;
+    private static readonly long[] PauseStarts = { -1, -1, -1, -1, -1 };
     private static int _earlyRetries;
+    private static int _wave;
+    private static long _resumeAt;
+    private static int _partialStarts;
     private static readonly Stopwatch TraceClock = Stopwatch.StartNew();
     private static readonly bool TraceRanges = Environment.GetEnvironmentVariable("TRACE_RANGES") == "1";
     private static readonly int[] Stalled = new int[17], Closed = new int[17];
@@ -45,18 +49,28 @@ internal static class Program
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--handoff") >= 0)
+        {
+            await VerifySeekHandoff(url);
+            return;
+        }
         if (Array.IndexOf(args, "--throttle") >= 0)
         {
-            using (var limited = new HttpChunkCache(url, new Uri(url + "?throttle"), FileSize, 3, 32L << 20, (level, text) => { }))
+            foreach (var workers in new[] { 4, 3, 2, 1 })
+            using (var limited = new HttpChunkCache(url, new Uri(url + "?throttle=" + workers), FileSize, workers, 32L << 20, (level, text) => { }))
             {
                 var read = ReadRange(limited, 0, 16 << 20, "after 429");
                 if (await Task.WhenAny(read, Task.Delay(15000)) != read) throw new Exception("Reader stalled after backoff");
                 await read;
-                if (_pauseStart < 0 || _earlyRetries != 0 || limited.Connections != 1 || limited.AddConnections(3) != 0)
+                var expected = workers >= 3 ? 2 : 1;
+                if (PauseStarts[workers] < 0 || _earlyRetries != 0 || limited.Connections != expected || limited.AddConnections(3) != 0)
                     throw new Exception("Retry-After or the reduced connection ceiling was ignored");
+                limited.SetMemoryPressure(true);
                 limited.SeekStarted(true);
                 await ReadRange(limited, 600L << 20, 4 << 20, "seek after 429");
-                Console.WriteLine("PASS shared backoff, reduced connection ceiling and seek after throttling");
+                await WaitForBuffer(limited, limited.AheadBytes);
+                if (limited.ChunksInMemory > 32) throw new Exception("Idle refill exceeded the pressure budget");
+                Console.WriteLine("PASS shared backoff, {0} to {1} read-ahead workers and seek after throttling", workers, expected);
             }
             return;
         }
@@ -79,7 +93,8 @@ internal static class Program
 
         if (large)
         {
-            await VerifyLargeFile(url, Array.IndexOf(args, "--pressure") >= 0, Array.IndexOf(args, "--dual") >= 0, Array.IndexOf(args, "--reverse") >= 0);
+            await VerifyLargeFile(url, Array.IndexOf(args, "--pressure") >= 0, Array.IndexOf(args, "--dual") >= 0,
+                Array.IndexOf(args, "--reverse") >= 0, Array.IndexOf(args, "--parallel") >= 0);
             return;
         }
 
@@ -216,12 +231,16 @@ internal static class Program
         }
     }
 
-    private static async Task VerifyLargeFile(string url, bool pressure, bool dual, bool reverse)
+    private static async Task VerifyLargeFile(string url, bool pressure, bool dual, bool reverse, bool parallel)
     {
         const int mib = 1 << 20;
         var seconds = int.Parse(Environment.GetEnvironmentVariable("PLAY_SECONDS") ?? "60");
         if (seconds < 1 || seconds > 3600) throw new ArgumentOutOfRangeException("PLAY_SECONDS");
-        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 6, 128L << 20, (level, text) => { }))
+        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 6, 128L << 20, (level, text) =>
+        {
+            if (TraceRanges && text.Contains("too many connections"))
+                Console.WriteLine("{0} ms {1}", TraceClock.ElapsedMilliseconds, text);
+        }))
         {
             foreach (var boundary in new[] { 2L << 30, 4L << 30, 100L << 30, 128L << 30, 32L << 30 })
             {
@@ -245,10 +264,25 @@ internal static class Program
             long secondaryTime = 0, secondaryWorst = 0, maxLag = 0, primaryTime = 0;
             long firstRead = 0;
             int late = 0;
+            var busyStart = Interlocked.Read(ref _busyTicks);
             var clock = Stopwatch.StartNew();
+            async Task ReadSecondaryAsync()
+            {
+                for (int i = 0; i < seconds * 2; i++)
+                {
+                    var wait = i * 500L - clock.ElapsedMilliseconds;
+                    if (wait > 0) await Task.Delay((int)wait);
+                    var elapsed = await ReadRange(cache, secondary + (long)i * 65536, 65536, "independent cursor");
+                    secondaryTime += elapsed;
+                    secondaryWorst = Math.Max(secondaryWorst, elapsed);
+                    if (pressure && cache.ChunksInMemory > 32) throw new Exception("Secondary reader exceeded cache budget");
+                }
+            }
+
+            var background = parallel ? ReadSecondaryAsync() : Task.CompletedTask;
             for (int i = 0; i < seconds * 16; i++)
             {
-                if (dual && i % 8 == 0)
+                if (dual && !parallel && i % 8 == 0)
                 {
                     var other = await ReadRange(cache, secondary + (long)i / 8 * 65536, 65536, "secondary cursor");
                     secondaryTime += other;
@@ -273,10 +307,42 @@ internal static class Program
                     Console.WriteLine("{0} MiB verified, cached {1} MiB, slow reads {2}", i + 1, cache.ChunksInMemory, slow);
             }
 
-            Console.WriteLine("First MiB including secondary {0} ms, primary reads {1} ms, secondary reads {2} ms (worst {3} ms), late blocks {4}, max lag {5} ms",
+            var videoTime = clock.ElapsedMilliseconds;
+            var busy = Interlocked.Read(ref _busyTicks) - busyStart;
+            Console.WriteLine("Approximate mean concurrent requests {0:F2} (finished transfers during paced reads)",
+                busy * 1000.0 / Stopwatch.Frequency / Math.Max(1, videoTime));
+            await background;
+            if (parallel) Console.WriteLine("Independent reader completed {0} blocks, both finished at {1} ms", seconds * 2, clock.ElapsedMilliseconds);
+            Console.WriteLine("First MiB {0} ms, primary reads {1} ms, secondary reads {2} ms (worst {3} ms), late blocks {4}, max lag {5} ms",
                 firstRead, primaryTime, secondaryTime, secondaryWorst, late, maxLag);
             Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}, read-ahead workers {7}",
-                seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused, cache.Connections);
+                seconds * 16, videoTime, peak, slow, worst, _requests, _refused, cache.Connections);
+        }
+    }
+
+    private static async Task VerifySeekHandoff(string url)
+    {
+        // Only the regular worker can start the next speculative range. A successful
+        // urgent read alone cannot show whether that worker survived a cancelled read.
+        const int mib = 1 << 20;
+        using (var cache = new HttpChunkCache(url, new Uri(url + "?handoff"), FileSize, 1, 4L * mib, (level, text) => { }))
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                var position = (long)i * 64 * mib;
+                if (i > 0) cache.SeekStarted(true);
+                await ReadRange(cache, position, 65536, "handoff target");
+                var watch = Stopwatch.StartNew();
+                while (Volatile.Read(ref _partialStarts) <= i && watch.ElapsedMilliseconds < 5000)
+                    await Task.Delay(10);
+                if (_partialStarts <= i) throw new Exception("Read-ahead stopped after seek " + i);
+                await Task.Delay(20);
+            }
+            cache.SeekStarted(true);
+            await ReadRange(cache, 1024L * mib, 65536, "after handoffs");
+            await WaitForBuffer(cache, 3L * mib);
+            await ReadRange(cache, 1025L * mib, mib, "after handoff prefetch");
+            Console.WriteLine("PASS read-ahead after 16 seeks during partial transfers");
         }
     }
 
@@ -591,6 +657,32 @@ internal static class Program
                         return;
                     }
 
+                    if (requestLine.Contains("?handoff") && from < (1L << 30) && (from >> 20) % 64 == 1)
+                    {
+                        var partial = Encoding.ASCII.GetBytes($"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{FileSize}\r\nContent-Length: {to - from + 1}\r\n\r\n");
+                        await stream.WriteAsync(partial, 0, partial.Length);
+                        // Alternate stalled bodies and active reads. The latter
+                        // exercise a seek arriving as WinRT completes a block.
+                        if (((from >> 26) & 1) == 0)
+                        {
+                            await stream.WriteAsync(new[] { At(from) }, 0, 1);
+                            Interlocked.Increment(ref _partialStarts);
+                            await stream.ReadAsync(new byte[1], 0, 1);
+                        }
+                        else
+                        {
+                            var block = new byte[16384];
+                            for (var pos = from; pos <= to; pos += block.Length)
+                            {
+                                for (int j = 0; j < block.Length; j++) block[j] = At(pos + j);
+                                await stream.WriteAsync(block, 0, block.Length);
+                                if (pos == from) Interlocked.Increment(ref _partialStarts);
+                                await Task.Delay(10);
+                            }
+                        }
+                        return;
+                    }
+
                     if (requestLine.Contains("?stall"))
                     {
                         var session = int.Parse(requestLine.Split(' ')[1].Split('=')[1]);
@@ -606,15 +698,23 @@ internal static class Program
                     }
 
                     Interlocked.Increment(ref _requests);
-                    if (requestLine.Contains("?throttle"))
+                    if (requestLine.Contains("?throttle="))
                     {
+                        var workers = int.Parse(requestLine.Split(' ')[1].Split('=')[1]);
                         var now = TraceClock.ElapsedMilliseconds;
-                        Interlocked.CompareExchange(ref _pauseStart, now, -1);
-                        var elapsed = now - Interlocked.Read(ref _pauseStart);
+                        Interlocked.CompareExchange(ref PauseStarts[workers], now, -1);
+                        var elapsed = now - Interlocked.Read(ref PauseStarts[workers]);
+                        if (workers == 4 && elapsed >= 1000 && now < Interlocked.Read(ref _resumeAt) - 50)
+                            Interlocked.Increment(ref _earlyRetries);
                         if (elapsed < 1950)
                         {
                             // Allow the initial wave that was already in flight.
                             if (elapsed > 250) Interlocked.Increment(ref _earlyRetries);
+                            if (workers == 4)
+                            {
+                                await Task.Delay(200 * Interlocked.Increment(ref _wave));
+                                Interlocked.Exchange(ref _resumeAt, TraceClock.ElapsedMilliseconds + 2000);
+                            }
                             var busy = Encoding.ASCII.GetBytes("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n");
                             await stream.WriteAsync(busy, 0, busy.Length);
                             continue;
@@ -623,6 +723,7 @@ internal static class Program
                     if (TraceRanges) Console.WriteLine("{0} ms range {1}-{2} MiB", TraceClock.ElapsedMilliseconds, from >> 20, to >> 20);
                     if (Limit > 0 && Interlocked.Increment(ref _active) > Limit)
                     {
+                        if (TraceRanges) Console.WriteLine("{0} ms 429 at {1} MiB", TraceClock.ElapsedMilliseconds, from >> 20);
                         // Like TorBox's CDN past 20 connections per server: refuse with 429.
                         Interlocked.Decrement(ref _active);
                         Interlocked.Increment(ref _refused);
@@ -631,6 +732,7 @@ internal static class Program
                         continue;
                     }
 
+                    var start = Stopwatch.GetTimestamp();
                     try
                     {
                         var fault = requestLine.Contains("?faults") && from == 0 ? Interlocked.Increment(ref _faults) : 0;
@@ -642,6 +744,7 @@ internal static class Program
                     }
                     finally
                     {
+                        Interlocked.Add(ref _busyTicks, Stopwatch.GetTimestamp() - start);
                         if (Limit > 0)
                         {
                             Interlocked.Decrement(ref _active);

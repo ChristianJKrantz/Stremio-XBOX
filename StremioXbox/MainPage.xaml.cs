@@ -2061,7 +2061,7 @@ namespace StremioXbox
             {
                 _reopenPosition = _scrubTarget ?? session.Position;
                 _reopenWasPaused = session.PlaybackState != MediaPlaybackState.Playing;
-                _restoreSubtitle = oldItem != null ? CurrentSubtitleLabel(oldItem) : null;
+                _restoreSubtitle = oldItem != null ? CurrentSubtitleKey(oldItem) : null;
             }
 
             _scrubTarget = null;
@@ -2092,14 +2092,23 @@ namespace StremioXbox
             }
         }
 
-        private static string CurrentSubtitleLabel(MediaPlaybackItem item)
+        // Embedded tracks can have identical labels. Match the occurrence in file order,
+        // ignoring unrelated metadata and downloads that arrive between track events.
+        private static string CurrentSubtitleKey(MediaPlaybackItem item)
         {
             var tracks = item.TimedMetadataTracks;
+            var keys = new SubtitleKeys();
             for (var i = 0; i < tracks.Count; i++)
             {
-                if (IsSubtitleTrack(tracks[i]) && tracks.GetPresentationMode((uint)i) != TimedMetadataTrackPresentationMode.Disabled)
+                if (!IsSubtitleTrack(tracks[i]))
                 {
-                    return DescribeSubtitle(tracks[i]);
+                    continue;
+                }
+
+                var key = keys.Next(DescribeSubtitle(tracks[i]));
+                if (tracks.GetPresentationMode((uint)i) != TimedMetadataTrackPresentationMode.Disabled)
+                {
+                    return key;
                 }
             }
 
@@ -3018,7 +3027,7 @@ namespace StremioXbox
             {
                 if (TrackMenu.Visibility == Visibility.Visible)
                 {
-                    CloseMenu();
+                    DismissTrackMenu();
                     return true;
                 }
 
@@ -3531,11 +3540,12 @@ namespace StremioXbox
         // right. Y opens it on audio, X on subtitles; ◀ ▶ switch columns, ▲ ▼ move, A picks, B closes.
         private sealed class MenuEntry
         {
-            public MenuEntry(string label, bool selected, Action choose)
+            public MenuEntry(string label, bool selected, Action choose, TimedMetadataTrack subtitle = null)
             {
                 Label = label;
                 Selected = selected;
                 Choose = choose;
+                Subtitle = subtitle;
             }
 
             public string Label { get; }
@@ -3543,6 +3553,8 @@ namespace StremioXbox
             public bool Selected { get; }
 
             public Action Choose { get; }
+
+            public TimedMetadataTrack Subtitle { get; }
         }
 
         private const int MenuWindow = 8;
@@ -3579,11 +3591,20 @@ namespace StremioXbox
             }
 
             var previous = _menuColumns[SubtitleColumn];
-            var label = previous.ElementAtOrDefault(_menuIndexes[SubtitleColumn])?.Label;
+            var focused = previous.ElementAtOrDefault(_menuIndexes[SubtitleColumn])?.Subtitle;
             var entries = SubtitleEntries(item);
             _menuColumns[SubtitleColumn] = entries;
-            _menuIndexes[SubtitleColumn] = Math.Max(0, entries.FindIndex(entry => entry.Label == label));
+            _menuIndexes[SubtitleColumn] = Math.Max(0, entries.FindIndex(entry => entry.Subtitle == focused));
             RenderMenu();
+        }
+
+        private void DismissTrackMenu()
+        {
+            CloseMenu();
+            if (_mediaPlayer?.PlaybackSession.PlaybackState == MediaPlaybackState.Paused)
+            {
+                ShowOsd();
+            }
         }
 
         private void CloseMenu()
@@ -3703,7 +3724,7 @@ namespace StremioXbox
                 case PadButton.Y:
                     if (_menuColumn == AudioColumn)
                     {
-                        CloseMenu();
+                        DismissTrackMenu();
                     }
                     else
                     {
@@ -3714,7 +3735,7 @@ namespace StremioXbox
                 case PadButton.X:
                     if (_menuColumn == SubtitleColumn)
                     {
-                        CloseMenu();
+                        DismissTrackMenu();
                     }
                     else
                     {
@@ -3723,7 +3744,7 @@ namespace StremioXbox
 
                     break;
                 case PadButton.Menu:
-                    CloseMenu();
+                    DismissTrackMenu();
                     break;
             }
         }
@@ -3821,7 +3842,7 @@ namespace StremioXbox
                     seen[row.Name] = seen.TryGetValue(row.Name, out var count) ? count + 1 : 1;
                     var name = rows.Count(other => other.Name == row.Name) > 1 ? row.Name + " " + seen[row.Name] : row.Name;
                     var index = row.Index;
-                    entries.Add(new MenuEntry(name, shown.Contains(index), () => SelectSubtitle(item, index, true)));
+                    entries.Add(new MenuEntry(name, shown.Contains(index), () => SelectSubtitle(item, index, true), tracks[index]));
                 }
             }
             catch (Exception ex)
@@ -3863,6 +3884,7 @@ namespace StremioXbox
 
                 if (byUser)
                 {
+                    _restoreSubtitle = null;
                     _subtitleUserChoice = true;
                     _osdMessage = index >= 0 ? "Subtitles: " + DescribeSubtitle(tracks[index]) : "Subtitles: off";
                 }
@@ -3888,13 +3910,18 @@ namespace StremioXbox
                 if (_restoreSubtitle.Length == 0)
                 {
                     _restoreSubtitle = null;
+                    if (_subtitleUserChoice)
+                    {
+                        SelectSubtitle(item, -1, false);
+                    }
                     return;
                 }
 
                 var all = item.TimedMetadataTracks;
+                var keys = new SubtitleKeys();
                 for (var i = 0; i < all.Count; i++)
                 {
-                    if (IsSubtitleTrack(all[i]) && DescribeSubtitle(all[i]) == _restoreSubtitle)
+                    if (IsSubtitleTrack(all[i]) && keys.Next(DescribeSubtitle(all[i])) == _restoreSubtitle)
                     {
                         _restoreSubtitle = null;
                         SelectSubtitle(item, i, false);
@@ -4193,13 +4220,11 @@ namespace StremioXbox
                 }
 
                 var label = string.IsNullOrEmpty(subtitle.Label) ? subtitle.Language : subtitle.Label;
-                if (!_externalSubtitleLanguages.ContainsKey(label))
-                {
-                    _externalSubtitleLanguages[label] = subtitle.Language;
-                }
-
+                // Assign suffixes in request order before concurrent downloads can reorder them.
+                label = SubtitleKeys.DownloadLabel(label, _externalSubtitleLanguages);
+                _externalSubtitleLanguages[label] = subtitle.Language;
                 _externalSubtitlesPending++;
-                queue.Add(new KeyValuePair<SubtitleSource, Uri>(subtitle, uri));
+                queue.Add(new KeyValuePair<SubtitleSource, Uri>(new SubtitleSource(subtitle.Url, subtitle.Language, label), uri));
             }
 
             Log("info", "External subtitles: " + request.Subtitles.Count);

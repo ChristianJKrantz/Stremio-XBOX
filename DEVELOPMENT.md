@@ -16,9 +16,15 @@ The cache rejected wrong ranges and recovered from an interrupted transfer. Cach
 
 On Xbox, a 9:56 sample finished with memory at 638–640 MB for the last three and a half minutes on the settings build. Five cancellation checks covered preparation through visible playback. On the small MP4 sample, skipping the restart seek when enough data was available gave starts of 6.59 and 4.53 seconds versus 8.12 and 7.87 seconds in the preceding build. Network speed varied between runs.
 
+## v0.2.55
+
+On Xbox, switching from AAC to Dolby Digital restored the first English caption instead of the selected second one. A private test build played a four-minute MKV fixture with two silent AAC tracks, silent AC-3 5.1 and two identically named SRT tracks. The corrected player preserved the second caption across six alternating codec switches while paused at 0:02. X, Y, B and Menu each restored paused controls when dismissing the panel. Separate checks covered live AAC selection and retaining Off on a paused return to AAC. These tests verify selection and position only. The production package excludes the fixture and passed launch and settings navigation on Xbox.
+
+The audio choice suite also checks duplicate caption identity and reversed download order. Test builds used versions 0.2.53 and 0.2.54.
+
 ## Remaining work
 
-- Test longer high-bitrate playback and multi-track switching with suitable media.
+- Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
 - Check subtitle synchronization options and the behavior of late captions during track switching.
 - Continue testing connection recovery with constrained and interrupted sources.

@@ -9,6 +9,33 @@ internal static class Program
 
     private static int Main()
     {
+        var before = new SubtitleKeys();
+        var first = before.Next("English");
+        before.Next("French");
+        var second = before.Next("English");
+        var after = new SubtitleKeys();
+        after.Next("Spanish");
+        if (first == second || first != after.Next("English") || second != after.Next("English"))
+        {
+            throw new Exception("Duplicate embedded captions did not retain their identities");
+        }
+
+        var assigned = new Dictionary<string, string>();
+        foreach (var label in new[] { "en (stream)", "en (stream #2)", "en (stream #3)" })
+        {
+            var actual = SubtitleKeys.DownloadLabel("en (stream)", assigned);
+            if (label != actual) throw new Exception("Unexpected caption label " + actual);
+            assigned.Add(actual, "en");
+        }
+
+        var downloads = new SubtitleKeys();
+        var reopened = new SubtitleKeys();
+        downloads.Next("en (stream)");
+        if (downloads.Next("en (stream #2)") != reopened.Next("en (stream #2)"))
+        {
+            throw new Exception("Caption identity depends on download order");
+        }
+
         // Quality within English.
         Check("DD+ Atmos beats the AC3 default", 1, false, "United States",
             T("en", "", AudioFormat.DolbyDigital, 6), T("en", "Dolby Atmos", AudioFormat.DolbyDigitalPlus, 6));

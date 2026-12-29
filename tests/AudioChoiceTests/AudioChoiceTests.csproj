@@ -9,5 +9,6 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="..\..\StremioXbox\Core\AudioChoice.cs" Link="AudioChoice.cs" />
+    <Compile Include="..\..\StremioXbox\Core\SubtitleKeys.cs" Link="SubtitleKeys.cs" />
   </ItemGroup>
 </Project>

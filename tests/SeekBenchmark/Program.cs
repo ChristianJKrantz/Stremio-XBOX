@@ -16,7 +16,7 @@ using StremioXbox.Core;
 
 internal static class Program
 {
-    private const long FileSize = 2L * 1024 * 1024 * 1024; // 2 GB, generated on the fly.
+    private static long FileSize = 2L * 1024 * 1024 * 1024; // 2 GB, generated on the fly.
     private static readonly int BytesPerSecond = int.Parse(Environment.GetEnvironmentVariable("MBPS") ?? "25") * 1024 * 1024;
     private static readonly int ColdMs = int.Parse(Environment.GetEnvironmentVariable("COLD_MS") ?? "1500");
     private static readonly List<long> Served = new List<long>();
@@ -25,17 +25,33 @@ internal static class Program
     private static int _active;
     private static int _refused;
 
-    private static byte At(long p) => (byte)((p * 31) ^ (p >> 11));
+    // Mix high offset bits too. The same byte within two different GiB ranges must not
+    // produce identical test blocks if a reader accidentally truncates a 64-bit offset.
+    private static byte At(long p) => (byte)((p * 31) ^ (p >> 8) ^ (p >> 16) ^ (p >> 24) ^ (p >> 32) ^ (p >> 40));
 
     private static int _faults;
 
     private static async Task Main(string[] args)
     {
+        var large = Array.IndexOf(args, "--large") >= 0;
+        if (large) FileSize = (128L << 30) + 731;
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--small-reads") >= 0)
+        {
+            await VerifySmallReads(url);
+            return;
+        }
+
+        if (large)
+        {
+            await VerifyLargeFile(url, Array.IndexOf(args, "--pressure") >= 0, Array.IndexOf(args, "--dual") >= 0, Array.IndexOf(args, "--reverse") >= 0);
+            return;
+        }
+
         if (Array.IndexOf(args, "--subtitles") >= 0)
         {
             await VerifySubtitles(new Uri(url));
@@ -144,6 +160,81 @@ internal static class Program
         }
 
         cache.Dispose();
+    }
+
+    private static async Task VerifySmallReads(string url)
+    {
+        const int count = 8192;
+        const int block = 4096;
+        const long start = 64L << 20;
+        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 64L << 20, (level, text) => { }))
+        {
+            await ReadRange(cache, start, block * count, "warmup");
+            var buffer = new Windows.Storage.Streams.Buffer(block);
+            var watch = Stopwatch.StartNew();
+            for (int i = 0; i < count; i++)
+            {
+                var at = start + i * block;
+                var got = await cache.ReadAsync(at, buffer, 0, block, CancellationToken.None, 1);
+                if (got != block) throw new Exception("Incomplete cached read");
+                Verify(buffer, at, got);
+            }
+
+            Console.WriteLine("{0} cached 4 KiB reads verified in {1} ms", count, watch.ElapsedMilliseconds);
+        }
+    }
+
+    private static async Task VerifyLargeFile(string url, bool pressure, bool dual, bool reverse)
+    {
+        const int mib = 1 << 20;
+        var seconds = int.Parse(Environment.GetEnvironmentVariable("PLAY_SECONDS") ?? "60");
+        if (seconds < 1 || seconds > 3600) throw new ArgumentOutOfRangeException("PLAY_SECONDS");
+        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 6, 128L << 20, (level, text) => { }))
+        {
+            foreach (var boundary in new[] { 2L << 30, 4L << 30, 100L << 30, 128L << 30, 32L << 30 })
+            {
+                cache.SeekStarted(true);
+                var ms = await ReadRange(cache, boundary - 173, Math.Min(4 * mib, FileSize - boundary + 173), "boundary");
+                Console.WriteLine("Verified {0} GiB crossing in {1} ms", boundary >> 30, ms);
+                if (boundary == 128L << 30)
+                {
+                    var end = new Windows.Storage.Streams.Buffer(1);
+                    if (await cache.ReadAsync(FileSize, end, 0, 1, CancellationToken.None) != 0)
+                        throw new Exception("Expected EOF");
+                }
+            }
+
+            if (pressure) cache.SetMemoryPressure(true);
+            var position = (32L << 30) + 4 * mib - 173;
+            var secondary = (32L << 30) + (reverse ? 150 : -150) * mib;
+            var peak = 0;
+            var slow = 0;
+            long worst = 0;
+            var clock = Stopwatch.StartNew();
+            for (int i = 0; i < seconds * 16; i++)
+            {
+                if (dual && i % 8 == 0)
+                {
+                    await ReadRange(cache, secondary + (long)i / 8 * 65536, 65536, "secondary cursor");
+                }
+
+                var ms = await ReadRange(cache, position, mib, "high bitrate");
+                position += mib;
+                peak = Math.Max(peak, cache.ChunksInMemory);
+                if (pressure && peak > 32) throw new Exception("Pressure cache exceeded 32 MiB");
+                if (pressure && i >= 8 && (cache.PlayheadChunk + 28 <= (position - 1) / mib || cache.PlayheadChunk > (position - 1) / mib))
+                    throw new Exception("Read-ahead window missed the decoder");
+                worst = Math.Max(worst, ms);
+                if (ms > 125) slow++;
+                var delay = (i + 1) * 1000L / 16 - clock.ElapsedMilliseconds;
+                if (delay > 0) await Task.Delay((int)delay);
+                if ((i + 1) % 480 == 0)
+                    Console.WriteLine("{0} MiB verified, cached {1} MiB, slow reads {2}", i + 1, cache.ChunksInMemory, slow);
+            }
+
+            Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}",
+                seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused);
+        }
     }
 
     private static async Task VerifyMemoryPressure(string url)

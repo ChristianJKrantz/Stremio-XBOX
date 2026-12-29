@@ -70,6 +70,7 @@ namespace StremioXbox.Core
         private long _playheadChunk;
         private long _leadChunk; // The player's second cursor, if it reads in two places (see PickNextLocked).
         private long _lastReadChunk = -1;
+        private long _pressureStart;
         private long _frontChunk; // The furthest recent read (the playhead trails the reads by up to 3 s).
         private long _downloadedBytes;
         private long _waitedReads;
@@ -79,7 +80,10 @@ namespace StremioXbox.Core
         private int _moveLogs;
         private bool _stopStale; // Set by SeekStarted(true); used up by the next read.
         private volatile bool _holdReadAhead;
-        private readonly Queue<KeyValuePair<int, long>> _recentReads = new Queue<KeyValuePair<int, long>>();
+        // Only the latest read of each chunk affects the three-second cursor window.
+        private readonly Dictionary<long, int> _recentReads = new Dictionary<long, int>();
+        private readonly List<long> _expiredReads = new List<long>();
+        private readonly List<long> _cursorChunks = new List<long>();
         private bool _disposed;
 
         // Diagnostics (0.1.3.8): which stream view the player reads through, and whether reads overlap.
@@ -631,6 +635,7 @@ namespace StremioXbox.Core
             lock (_lock)
             {
                 _recentReads.Clear();
+                _lastReadChunk = -1;
                 _stopStale = stopOldDownloads;
             }
         }
@@ -648,25 +653,39 @@ namespace StremioXbox.Core
             }
 
             var now = Environment.TickCount;
-            _recentReads.Enqueue(new KeyValuePair<int, long>(now, index));
-            while (_recentReads.Count > 0 && unchecked(now - _recentReads.Peek().Key) > 3000)
-            {
-                _recentReads.Dequeue();
-            }
-
+            _recentReads[index] = now;
+            _expiredReads.Clear();
             var trailing = index;
             var leading = index;
             foreach (var read in _recentReads)
             {
-                trailing = Math.Min(trailing, read.Value);
-                leading = Math.Max(leading, read.Value);
+                if (unchecked((uint)(now - read.Value)) > 3000)
+                {
+                    _expiredReads.Add(read.Key);
+                    continue;
+                }
+
+                trailing = Math.Min(trailing, read.Key);
+                leading = Math.Max(leading, read.Key);
+            }
+
+            foreach (var expired in _expiredReads)
+            {
+                _recentReads.Remove(expired);
             }
 
             _frontChunk = leading;
-            if (index != _lastReadChunk)
+            if (index != _lastReadChunk || _expiredReads.Count > 0)
             {
                 _lastReadChunk = index;
-                _leadChunk = SecondCursorLocked(trailing, leading);
+                UpdateCursorsLocked(trailing, leading);
+            }
+
+            // At high bitrates three seconds of sequential reads can span more than
+            // the pressure window. Keep most of that window ahead of the decoder.
+            if (_memoryPressure)
+            {
+                trailing = _pressureStart;
             }
 
             var jumped = Math.Abs(trailing - _playheadChunk) > 4;
@@ -866,31 +885,42 @@ namespace StremioXbox.Core
             return picked;
         }
 
-        // The furthest recent read when the recent reads form two groups with a gap of more than 8 MB between
-        // them (two cursors); otherwise the trailing read (one cursor, however fast it moves).
-        private long SecondCursorLocked(long trailing, long leading)
+        // A gap over 8 MiB marks two readers for normal prefetch. Under pressure,
+        // follow the longest contiguous run so an isolated read cannot pull the
+        // small window away from the decoder as the two positions converge.
+        private void UpdateCursorsLocked(long trailing, long leading)
         {
-            if (leading - trailing <= 8)
+            _leadChunk = trailing;
+            _pressureStart = trailing;
+            if (leading - trailing <= 3)
             {
-                return trailing;
+                return;
             }
 
-            var seen = new List<long>();
-            foreach (var read in _recentReads)
+            _cursorChunks.Clear();
+            _cursorChunks.AddRange(_recentReads.Keys);
+            _cursorChunks.Sort();
+            var best = 1;
+            var start = 0;
+            for (var i = 1; i < _cursorChunks.Count; i++)
             {
-                seen.Add(read.Value);
-            }
-
-            seen.Sort();
-            for (var i = 1; i < seen.Count; i++)
-            {
-                if (seen[i] - seen[i - 1] > 8)
+                var gap = _cursorChunks[i] - _cursorChunks[i - 1];
+                if (gap > 8)
                 {
-                    return leading;
+                    _leadChunk = leading;
+                }
+
+                if (gap > 1)
+                {
+                    start = i;
+                }
+
+                if (i - start + 1 > best)
+                {
+                    best = i - start + 1;
+                    _pressureStart = Math.Max(_cursorChunks[start], _cursorChunks[i] - 3);
                 }
             }
-
-            return trailing;
         }
 
         // The first chunk from..last that is neither in memory nor downloading, or -1.

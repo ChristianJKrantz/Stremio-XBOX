@@ -256,6 +256,8 @@ Local checks run without an Xbox.
   server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
 - Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
 - Append `-- --subtitles` to check caption size limits, stalled transfers and cancellation during retry delays.
+- Append `-- --small-reads` to time 8,192 cached 4 KiB reads, including byte verification.
+- Append `-- --large` to cross 2, 4, 32, 100 and 128 GiB offsets in a generated stream, then read at 16 MiB/s for `PLAY_SECONDS` (default 60). Add `--pressure` for a 32 MiB cache and `--dual` for a slower reader 150 MiB behind the video. Add `--reverse` to put that reader ahead so the positions cross. The benchmark generates only requested ranges.
 - `dotnet run -c Release --project tests/AudioChoiceTests` checks track and language selection.
 - `dotnet run -c Release --project tests/GamepadInputTests` simulates held buttons, stick input and controller handoff.
 - `dotnet run -c Release --project tests/DisplayModeTests` simulates refresh-rate matching, HDR fallback and overlapping HDMI requests.

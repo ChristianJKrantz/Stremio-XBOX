@@ -32,6 +32,16 @@ On Xbox, two downloaded English tracks resolved in different orders across sessi
 
 Rapid Y, B, Y, B input with a 105 ms delay left settings open on Xbox. Opening a new native panel now clears the previous Back guard. The same sequence closed settings on the signed build. Four more batches of ten Y/B pairs at 85 ms returned to Home. The controller suite simulated 30, 60 and 120 polls per second and measured 1,500 logical pixels of full-stick travel in one second at each rate. It also covered diagonal limits, long frames and system timer rollover. Physical stick feel still needs a hands-on check.
 
+## v0.2.61
+
+Recent reads are tracked once per chunk. The reduced memory window follows the longest contiguous group, keeping space ahead of the decoder even when another reader is far away. The Windows benchmark now varies data across high offsets and checks crossing 2, 4, 32, 100 and 128 GiB plus the final partial chunk.
+
+- Median time for 8,192 verified cached 4 KiB reads fell from 539 to 80 ms across three runs per build.
+- With 100 ms cold latency and a 32 MiB cache, 192 MiB of video at a target 16 MiB/s took 21.0 seconds before adjusting the pressure window and 12.0 seconds afterwards. With a slow cursor 150 MiB behind, the same test improved from 40.1 to 12.0 seconds. Reversing the cursors also completed in 12.0 seconds.
+- At default cold latency, 960 MiB with both readers took 60.013 seconds. One 1 MiB video read exceeded 125 ms, peaking at 170 ms. Peak cached data was 32 MiB. The ordinary benchmark verified 238 requests. The signed Xbox build played a short buffered MP4 to completion.
+
+These throughput measurements use generated data on a Windows loopback server. They do not measure Xbox decoding or a remote provider.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

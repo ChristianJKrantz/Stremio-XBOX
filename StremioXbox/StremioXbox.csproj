@@ -68,6 +68,7 @@
     <Compile Include="Core\DisplayModeManager.cs" />
     <Compile Include="Core\FileLog.cs" />
     <Compile Include="Core\GamepadInput.cs" />
+    <Compile Include="Core\InputTiming.cs" />
     <Compile Include="Core\PlayRequest.cs" />
     <Compile Include="Core\RemoteControl.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

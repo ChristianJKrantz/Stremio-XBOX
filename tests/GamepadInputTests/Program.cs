@@ -55,6 +55,29 @@ internal static class Program
 {
     private static void Main()
     {
+        if (InputTiming.Elapsed(int.MinValue, int.MaxValue - 33) != 34 ||
+            InputTiming.Elapsed(5, -10) != 15 || InputTiming.Elapsed(int.MinValue, 0) < 10000)
+            throw new Exception("Tick rollover");
+        Console.WriteLine("PASS Signed boundary, rollover and long uptime");
+
+        foreach (var hz in new[] { 30, 60, 120 })
+        {
+            double distance = 0;
+            for (var frame = 1; frame <= hz; frame++)
+            {
+                var seconds = InputTiming.FrameSeconds(frame * 1000 / hz, (frame - 1) * 1000 / hz);
+                distance += InputTiming.CursorDistance(1, seconds);
+            }
+
+            if (Math.Abs(distance - 1500) > 0.001) throw new Exception("Cursor speed " + distance);
+            Console.WriteLine("PASS " + hz + " Hz cursor " + distance);
+        }
+
+        if (InputTiming.CursorDistance(Math.Sqrt(2), InputTiming.FrameSeconds(2000, 0)) != 75 ||
+            InputTiming.CursorDistance(0.15, 1) != 0 || InputTiming.CursorDistance(1, InputTiming.FrameSeconds(0, null)) != 25)
+            throw new Exception("Pointer bounds");
+        Console.WriteLine("PASS Diagonal, dead zone and pause bounds");
+
         var first = new Gamepad();
         var second = new Gamepad();
         var input = new GamepadInput();

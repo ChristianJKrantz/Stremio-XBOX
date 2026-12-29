@@ -28,6 +28,10 @@ The caption downloader now streams up to 2 MiB per file and cancels requests and
 
 On Xbox, two downloaded English tracks resolved in different orders across sessions. The menu now uses provider order. Four consecutive starts passed order, focus and selection checks. A separate test restored the second downloaded caption after a codec change and confirmed visible text after a seek. The synthetic caption spanned the whole clip, so frame-level timing still needs a timed reference. The signed release passed launch and settings navigation on Xbox.
 
+## v0.2.59
+
+Rapid Y, B, Y, B input with a 105 ms delay left settings open on Xbox. Opening a new native panel now clears the previous Back guard. The same sequence closed settings on the signed build. Four more batches of ten Y/B pairs at 85 ms returned to Home. The controller suite simulated 30, 60 and 120 polls per second and measured 1,500 logical pixels of full-stick travel in one second at each rate. It also covered diagonal limits, long frames and system timer rollover. Physical stick feel still needs a hands-on check.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

@@ -80,8 +80,9 @@ namespace StremioXbox
         private double _cursorX = 960;
         private double _cursorY = 540;
         private int _lastCursorMove;
+        private int? _lastCursorPoll;
         private double _pendingScroll;
-        private int _lastBackTick = Environment.TickCount - 1000;
+        private int? _lastBackTick;
         private bool _pageAtHome = true; // From shell.js route messages.
         private long _lastCacheBytes;
 
@@ -761,8 +762,14 @@ namespace StremioXbox
 
             if (!active)
             {
+                _lastCursorPoll = null;
+                _pendingScroll = 0;
                 return;
             }
+
+            var now = Environment.TickCount;
+            var seconds = InputTiming.FrameSeconds(now, _lastCursorPoll);
+            _lastCursorPoll = now;
 
             // Left stick: speed grows with the square of the deflection (fine aim near the centre).
             var x = reading.LeftThumbstickX;
@@ -770,15 +777,15 @@ namespace StremioXbox
             var magnitude = Math.Sqrt((x * x) + (y * y));
             if (magnitude > 0.15)
             {
-                var speed = 1500 * ((magnitude - 0.15) / 0.85) * ((magnitude - 0.15) / 0.85) / 60; // DIPs per poll at full tilt: 25
+                var speed = InputTiming.CursorDistance(magnitude, seconds);
                 var width = RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : 1920;
                 var height = RootGrid.ActualHeight > 0 ? RootGrid.ActualHeight : 1080;
                 _cursorX = Math.Max(0, Math.Min(width - 1, _cursorX + (x / magnitude * speed)));
                 _cursorY = Math.Max(0, Math.Min(height - 1, _cursorY - (y / magnitude * speed)));
                 PlaceCursor();
-                if (unchecked(Environment.TickCount - _lastCursorMove) > 33)
+                if (InputTiming.Elapsed(now, _lastCursorMove) > 33)
                 {
-                    _lastCursorMove = Environment.TickCount;
+                    _lastCursorMove = now;
                     SendMouse("mouseMoved", "none", 0, 0);
                 }
             }
@@ -787,7 +794,11 @@ namespace StremioXbox
             var scroll = reading.RightThumbstickY;
             if (Math.Abs(scroll) > 0.2)
             {
-                _pendingScroll += -scroll * 30;
+                _pendingScroll += -scroll * 1800 * seconds;
+            }
+            else
+            {
+                _pendingScroll = 0;
             }
 
             if (Math.Abs(_pendingScroll) >= 60)
@@ -1532,22 +1543,23 @@ namespace StremioXbox
                 return;
             }
 
-            bool paused;
+            MediaPlaybackState state;
             try
             {
-                paused = playback.PlaybackState != MediaPlaybackState.Playing;
+                state = playback.PlaybackState;
             }
             catch (Exception)
             {
                 return;
             }
 
-            if (paused && playback.PlaybackState == MediaPlaybackState.Buffering)
+            if (state == MediaPlaybackState.Buffering)
             {
                 return; // Buffering is not a pause.
             }
 
-            var due = unchecked(Environment.TickCount - _lastProgressTick) >= 10000;
+            var paused = state != MediaPlaybackState.Playing;
+            var due = InputTiming.Elapsed(Environment.TickCount, _lastProgressTick) >= 10000;
             if ((force && paused != _reportedPaused) || (due && (!paused || _reportedPaused != true)))
             {
                 _reportedPaused = paused;
@@ -3003,7 +3015,7 @@ namespace StremioXbox
         // One B press can reach both the system back event and the page; act on it once.
         private bool HandleBack()
         {
-            if (unchecked(Environment.TickCount - _lastBackTick) < 500)
+            if (_lastBackTick.HasValue && InputTiming.Elapsed(Environment.TickCount, _lastBackTick.Value) < 500)
             {
                 return true;
             }
@@ -3290,6 +3302,8 @@ namespace StremioXbox
             if (button == PadButton.Y && StatusLayer.Visibility != Visibility.Visible)
             {
                 _preferenceIndex = 0;
+                // A new panel must accept Back even if the previous one just closed.
+                _lastBackTick = null;
                 Preferences.Visibility = Visibility.Visible;
                 RenderPreferences();
                 return;
@@ -3475,7 +3489,7 @@ namespace StremioXbox
             var now = Environment.TickCount;
             if (accelerate)
             {
-                _scrubRepeats = _lastScrubStep == seconds && unchecked(now - _lastScrubTick) < 250 ? _scrubRepeats + 1 : 0;
+                _scrubRepeats = _lastScrubStep == seconds && InputTiming.Elapsed(now, _lastScrubTick) < 250 ? _scrubRepeats + 1 : 0;
                 _lastScrubStep = seconds;
                 _lastScrubTick = now;
                 seconds *= _scrubRepeats >= 24 ? 6 : _scrubRepeats >= 8 ? 3 : 1;
@@ -3579,6 +3593,7 @@ namespace StremioXbox
             }
 
             _menuColumn = _menuColumns[column].Count > 0 ? column : SubtitleColumn;
+            _lastBackTick = null;
             TrackMenu.Visibility = Visibility.Visible;
             UpNext.Visibility = Visibility.Collapsed;
             SkipIntro.Visibility = Visibility.Collapsed;
@@ -4571,6 +4586,7 @@ namespace StremioXbox
             DebugPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (visible)
             {
+                _lastBackTick = null;
                 RenderLog();
             }
         }

@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\StremioXbox\Core\GamepadInput.cs" Link="GamepadInput.cs" />
+    <Compile Include="..\..\StremioXbox\Core\InputTiming.cs" Link="InputTiming.cs" />
   </ItemGroup>
 </Project>

@@ -43,8 +43,14 @@ Navigator.prototype.getGamepads = function () { return [{ id: 'Xbox Controller',
 const navigator = new Navigator();
 navigator.userAgent = 'test';
 const classes = {};
+const docEvents = {};
+function focusField(field) {
+    document.activeElement = field;
+    (docEvents.focusin || []).forEach(fn => fn({ target: field }));
+    return postsOf('textFocus').slice(-1)[0]?.id;
+}
 const document = {
-    addEventListener: function () {}, querySelectorAll: function () { return []; }, querySelector: function () { return null; }, getElementById: function () { return null; },
+    addEventListener: function (type, fn) { (docEvents[type] ||= []).push(fn); }, querySelectorAll: function () { return []; }, querySelector: function () { return null; }, getElementById: function () { return null; },
     activeElement: null, body: {}, documentElement: { classList: { add: function (c) { classes[c] = true; }, remove: function (c) { delete classes[c]; } } }, head: { appendChild: function () {} },
     createElement: function () { return { classList: { add: function () {}, remove: function () {} } }; }
 };
@@ -374,6 +380,41 @@ async function openPlayer() {
     check('K standalone captions are unique, valid and limited', sample &&
         sample.subtitles.map(function (sub) { return sub.url.split('/').pop(); }).join() === 'a.srt,b.srt,c.srt', sample);
     if (sample) { send({ type: 'player', event: 'stopped', session: sample.session }); }
+
+    const focusedFields = [];
+    function field(type) {
+        const el = { tagName: 'INPUT', type, isConnected: true, value: '', classList: { contains: () => false },
+            getAttribute: () => null, getBoundingClientRect: () => ({ width: 300, height: 40 }),
+            focus: () => { focusedFields.push(type); focusField(el); } };
+        return el;
+    }
+    const restore = id => send({ type: 'refocusField', id });
+    const search = field('search');
+    const input = field('text');
+    const a = focusField(search);
+    const b = focusField(input);
+    restore(a);
+    restore(b);
+    restore(b);
+    check('L only newest typing request restores once', a && b && a !== b && focusedFields.join() === 'text', focusedFields);
+    const c = focusField(search);
+    restore(c);
+    check('L another field opens immediately', focusedFields.join() === 'text,search');
+    const d = focusField(input);
+    input.isConnected = false;
+    restore(d);
+    const hidden = field('password');
+    const e = focusField(hidden);
+    hidden.disabled = true;
+    restore(e);
+    check('L removed or disabled fields cannot take focus', focusedFields.length === 2);
+    const f = focusField(search);
+    history.pushState(null, '', '#/discover');
+    restore(f);
+    check('L navigation cancels pending focus', focusedFields.length === 2);
+    const n = postsOf('textFocus').length;
+    focusField(field('checkbox'));
+    check('L checkbox does not request keyboard', postsOf('textFocus').length === n);
 
     console.log(results.join('\n'));
     const failed = results.filter(function (r) { return r.indexOf('PASS') !== 0; }).length;

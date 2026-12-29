@@ -50,6 +50,10 @@ An isolated Xbox build played a locally generated 12-second 3840×2160 SDR clip 
 
 The public build shows the buffered portion on the timeline and labels the face buttons. A console screenshot confirmed the title was shown once and all controls fit. The player reported three seconds buffered at 0:02 of a five-second sample, then one second near 0:04. Pause and seek intervals are excluded from stall warnings and connection tuning. A malformed seek was rejected before a valid seek succeeded.
 
+## v0.2.66
+
+When two fields asked for focus in quick succession, Xbox restored the first one. The native focus pass now uses the newest request and invalidates pending work on page replacement, playback or backgrounding. The page discards superseded requests and releases the field reference after a reply or timeout. All 56 shell checks passed. On Xbox two temporary search fields changed from one callback on the first field and zero on the second to zero on the first and one on the second. A separate input received all seven test characters via the remote typing bridge and was removed without submitting a form.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

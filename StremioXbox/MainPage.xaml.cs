@@ -886,12 +886,32 @@ namespace StremioXbox
         // startup focus, the keyboard opened but no key arrived. So before every page text field, focus
         // passes through the hidden ProxyText and back, then the page focuses the field again.
         private bool _priming;
+        private int _typingGeneration;
+        private double _pendingField;
+
+        private void ResetTyping()
+        {
+            _typingGeneration++;
+            _priming = false;
+            _typingReady = false;
+            _pendingField = 0;
+            ProxyText.IsTabStop = false;
+        }
+
         private bool _typingReady; // One pass per page load was enough before (password after the dialog).
 
         private async Task PrimeTypingAsync(double fieldId, string reason, bool alwaysRefocus)
         {
-            if (_priming || _webView == null)
+            if (_webView == null || _inBackground || PlayerLayer.Visibility == Visibility.Visible ||
+                Preferences.Visibility == Visibility.Visible || DebugPanel.Visibility == Visibility.Visible)
             {
+                return;
+            }
+
+            if (_priming)
+            {
+                // A field can be selected while the page-load pass is still running.
+                if (fieldId > 0) _pendingField = fieldId;
                 return;
             }
 
@@ -905,6 +925,8 @@ namespace StremioXbox
                 return;
             }
 
+            var generation = _typingGeneration;
+            _pendingField = fieldId;
             _priming = true;
             try
             {
@@ -913,11 +935,13 @@ namespace StremioXbox
                 ProxyText.IsTabStop = true;
                 var viaBox = ProxyText.Focus(FocusState.Keyboard);
                 await Task.Delay(120);
+                if (generation != _typingGeneration) return;
                 var back = _webView.Focus(FocusState.Keyboard);
                 ProxyText.IsTabStop = false;
                 await Task.Delay(80);
-                _typingReady = viaBox && back && fieldId > 0;
-                SendRefocusField(fieldId);
+                if (generation != _typingGeneration) return;
+                _typingReady = viaBox && back && _pendingField > 0;
+                SendRefocusField(_pendingField);
                 Log("info", "Typing focus pass (" + reason + "): native box " + (viaBox ? "ok" : "FAILED") + ", WebView2 " + (back ? "ok" : "FAILED"));
             }
             catch (Exception ex)
@@ -926,7 +950,12 @@ namespace StremioXbox
             }
             finally
             {
-                _priming = false;
+                if (generation == _typingGeneration)
+                {
+                    ProxyText.IsTabStop = false;
+                    _priming = false;
+                    _pendingField = 0;
+                }
             }
         }
 
@@ -977,7 +1006,7 @@ namespace StremioXbox
                 if (PlayerLayer.Visibility != Visibility.Visible)
                 {
                     // At startup the Focus call runs before the page exists; focus it again once loaded.
-                    _typingReady = false;
+                    ResetTyping();
                     _ = PrimeTypingAsync(0, "page loaded", false);
                 }
                 _ = ApplyZoomAsync();
@@ -1026,7 +1055,7 @@ namespace StremioXbox
             Log("info", "Reloading Stremio (" + reason + ")");
             _statusRetry = false;
             ShowStatus(_pageShown ? "Reloading Stremio" : "Loading Stremio", null, null, true);
-            _typingReady = false;
+            ResetTyping();
             _webView.CoreWebView2.Navigate(StremioUrl);
         }
 
@@ -1090,7 +1119,7 @@ namespace StremioXbox
                 }
             }
 
-            _typingReady = false;
+            ResetTyping();
             await InitializeWebViewAsync();
         }
 
@@ -1115,6 +1144,7 @@ namespace StremioXbox
 
         private void OnWebMessageReceived(WebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
+            if (sender != _webView) return;
             string raw;
             try
             {
@@ -1346,7 +1376,7 @@ namespace StremioXbox
         private void ShowPlayerLayer()
         {
             PlayerLayer.Visibility = Visibility.Visible;
-            _typingReady = false; // The page loses focus to the player; set typing up again afterwards.
+            ResetTyping(); // The page loses focus to the player; set typing up again afterwards.
             CursorLayer.Visibility = Visibility.Collapsed;
 
             // Hide Stremio Web during native playback so the page stops rendering behind the video.
@@ -1764,6 +1794,7 @@ namespace StremioXbox
                 try
                 {
                     _inBackground = true;
+                    ResetTyping();
                     UpdateCacheBudget();
                     _gamepad.Stop();
                     UpdateDisplayRequest(MediaPlaybackState.None);
@@ -3330,6 +3361,7 @@ namespace StremioXbox
                 _preferenceIndex = 0;
                 // A new panel must accept Back even if the previous one just closed.
                 _lastBackTick = null;
+                if (_priming) ResetTyping();
                 Preferences.Visibility = Visibility.Visible;
                 RenderPreferences();
                 return;
@@ -4642,6 +4674,7 @@ namespace StremioXbox
             if (visible)
             {
                 _lastBackTick = null;
+                if (_priming) ResetTyping();
                 RenderLog();
             }
         }

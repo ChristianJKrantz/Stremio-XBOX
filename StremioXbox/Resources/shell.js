@@ -216,7 +216,8 @@
     var ANIM_CLASS = '__sx-anim';
 
     function isTyping(element) {
-        return !!element && (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable);
+        return !!element && (element.tagName === 'TEXTAREA' || element.isContentEditable ||
+            (element.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(element.type)));
     }
 
     function isCandidate(element) {
@@ -876,26 +877,33 @@
     // Typing: when a Stremio text field gets focus (A on the highlight, a cursor click, or Stremio focusing
     // it itself, e.g. the login page), the app passes focus through a native text box and back, then asks
     // for the field to be focused again; WebView2's own Xbox keyboard then types into it.
-    var textFields = {};
+    // Only the last request may restore focus. Drop the reference after the
+    // bridge round trip so removed forms cannot accumulate across page changes.
+    var pendingField = null;
     var nextTextField = 0;
-    var ignoreFocusUntil = 0;
+    var fieldTimer = 0;
+    var refocusing = false;
 
-    function registerField(element) {
-        if (!element.__sxField) {
-            element.__sxField = ++nextTextField;
-        }
-        textFields[element.__sxField] = element;
+    function cancelField() {
+        clearTimeout(fieldTimer);
+        pendingField = null;
+    }
+
+    function requestField(element, type) {
+        cancelField();
+        pendingField = { element: element, id: ++nextTextField, route: location.hash };
+        fieldTimer = setTimeout(cancelField, 2500);
+        post({ type: type, id: pendingField.id });
     }
 
     // Fields focused some other way (Stremio's own autofocus, cursor clicks): the app does its pass only if
     // typing has not been set up yet since the page loaded.
     document.addEventListener('focusin', function (event) {
         var element = event.target;
-        if (!isTyping(element) || Date.now() < ignoreFocusUntil) {
+        if (!isTyping(element) || refocusing) {
             return;
         }
-        registerField(element);
-        post({ type: 'textFocus', id: element.__sxField });
+        requestField(element, 'textFocus');
     }, true);
 
     // What reached a text field while it had focus, logged a moment after typing pauses: counts and lengths
@@ -973,15 +981,21 @@
     window.addEventListener('compositionstart', function () { countTyping('comp'); }, true);
 
     function refocusField(id) {
-        var element = textFields[id];
-        if (!element || !element.isConnected) {
-            return;
+        if (!pendingField || pendingField.id !== id) { return; }
+        var request = pendingField;
+        cancelField();
+        var element = request.element;
+        if (request.route !== location.hash || !element.isConnected || !isCandidate(element)) { return; }
+        refocusing = true;
+        try {
+            element.focus();
+        } finally {
+            refocusing = false;
         }
-        ignoreFocusUntil = Date.now() + 800;
-        element.focus();
     }
 
     function onNavigate(action) {
+        if (action !== 'activate') { cancelField(); }
         nativeNavigation = true;
         document.documentElement.classList.add('__sx-nav');
         setShield(true);
@@ -1009,6 +1023,7 @@
         }
         var from = current();
         if (action === 'activate') {
+            cancelField();
             var overlay = openOverlay();
             if (overlay && (!from || !overlay.root.contains(from))) {
                 move('down');
@@ -1018,8 +1033,7 @@
                 if (isTyping(from)) {
                     // Ask the app first, so its focus pass happens before the field (and the keyboard) opens;
                     // the app answers with refocusField.
-                    registerField(from);
-                    post({ type: 'typingStart', id: from.__sxField });
+                    requestField(from, 'typingStart');
                     return;
                 }
                 if (/^#\/settings/.test(location.hash)) {
@@ -1922,6 +1936,7 @@
     };
 
     window.__sxBack = function () {
+        cancelField();
         if (Date.now() - lastBack > 500 && closeOverlay()) {
             lastBack = Date.now();
             return true;
@@ -1956,6 +1971,7 @@
     }
 
     function onRouteChanged() {
+        if (pendingField && pendingField.route !== location.hash) { cancelField(); }
         if (pendingNext && pendingNext.route !== location.hash) {
             releaseNextScreen();
         }

@@ -60,21 +60,17 @@ namespace StremioXbox
         private DispatcherTimer _osdTimer;
         private DateTime _osdHideAt;
         private bool _cursorMode = ReadSetting("cursorMode", false);
-        private bool _attachSubtitles = true; // LB in the debug log toggles it (stutter tests in 0.1.3.1).
+        private bool _attachSubtitles = ReadSetting("externalSubtitles", true);
         private HttpChunkCache _cache;
         private int _connections = 6; // 0 = hand the URL to the player directly; RB in the debug log cycles it.
 
         // Restart seek modes (Menu in the debug log cycles them): seconds to jump forward before returning;
         // positive = after playback starts, negative = before playing (0.1.3.7), 0 = off.
         private static readonly int[] RestartSeekModes = { 10, 30, 60, -60, 0 };
-        private int _restartSeekMode;
+        private int _restartSeekMode = -1; // Automatic until the viewer chooses a diagnostic override.
 
-        // Page zoom as real browser zoom (Left in the debug log cycles it, saved). Before a reinstall the page
-        // sat at ~70% from a zoom level WebView2 had stored in the app data; at 100% the side menu runs off
-        // screen. CSS zoom only shrank the 1920x1080 layout into a corner, so the app instead tells Chromium
-        // the screen is 1920/zoom x 1080/zoom CSS px at zoom device pixels (DevTools Emulation), which is
-        // what browser zoom does.
-        private static readonly double[] ZoomSteps = { 0.6, 0.67, 0.7, 0.75, 0.8, 0.9, 1.0 };
+        // Scale Stremio's rem-based controls without changing the WebView viewport or cursor coordinates.
+        private static readonly double[] ZoomSteps = { 0.6, 0.67, 0.7, 0.75, 0.8, 0.9, 1.0, 1.1, 1.2, 1.25 };
         private double _pageZoom = ReadSetting("pageZoom", 1.0); // 100% by default (user decision); Left in the debug log tries others.
         private readonly bool _systemCursor = ReadSetting("systemCursor", false); // As set at this launch.
         private bool _systemCursorNext = ReadSetting("systemCursor", false); // Applies at the next launch.
@@ -193,6 +189,8 @@ namespace StremioXbox
             WatchKeyboard();
             ApplyCursorMode();
             Application.Current.EnteredBackground += OnEnteredBackground;
+            MemoryManager.AppMemoryUsageIncreased += OnMemoryLevelChanged;
+            MemoryManager.AppMemoryUsageDecreased += OnMemoryLevelChanged;
             Application.Current.LeavingBackground += OnLeavingBackground;
             Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += OnNetworkStatusChanged;
 
@@ -366,6 +364,7 @@ namespace StremioXbox
                 "\"tracksPanel\":" + (TrackMenu.Visibility == Visibility.Visible ? "true" : "false"),
                 "\"tracks\":" + (TrackMenu.Visibility == Visibility.Visible ? RemoteTrackMenu() : "null"),
                 "\"debugLog\":" + (DebugPanel.Visibility == Visibility.Visible ? "true" : "false"),
+                "\"settings\":" + (Preferences.Visibility == Visibility.Visible ? RemoteControl.Json(PreferenceValue(_preferenceIndex)) : "null"),
                 "\"toast\":" + (Toast.Visibility == Visibility.Visible ? RemoteControl.Json(ToastText.Text) : "null"),
                 "\"osdMessage\":" + RemoteControl.Json(_osdMessage),
                 "\"upNext\":" + (UpNext.Visibility == Visibility.Visible ? "true" : "false"),
@@ -444,12 +443,23 @@ namespace StremioXbox
             catch (Exception ex)
             {
                 Log("error", "WebView2 failed to start: " + ex.Message);
-                ShowStatus("Stremio couldn't start", "The Microsoft Edge WebView2 runtime failed to start (" + ex.Message + "). Restart the app; if it keeps happening, reinstall it with its Dependencies.", "View  Show log", false);
+                _statusRetry = true;
+                ShowStatus("Stremio couldn't start", "WebView2 failed to start. If this continues, reinstall the app with its dependencies.", "A  Try again     View  Show log", false);
                 return;
             }
 
             // A crashed page would otherwise leave a blank screen: reload it (after playback, if a video is on).
-            _webView.CoreWebView2.ProcessFailed += (sender, args) => _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => OnWebProcessFailed(args.ProcessFailedKind));
+            _webView.CoreWebView2.ProcessFailed += (sender, args) =>
+            {
+                var kind = args.ProcessFailedKind;
+                _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+                {
+                    if (sender == _webView?.CoreWebView2)
+                    {
+                        OnWebProcessFailed(kind);
+                    }
+                });
+            };
 
             var settings = _webView.CoreWebView2.Settings;
             settings.AreDefaultContextMenusEnabled = false;
@@ -494,6 +504,11 @@ namespace StremioXbox
         private void StartRequestLogging()
         {
             _requestTimer?.Stop(); // The WebView2 may be recreated after a crash.
+            lock (_pendingRequests)
+            {
+                _pendingRequests.Clear();
+                _requestLogs = 0;
+            }
             var core = _webView.CoreWebView2;
             try
             {
@@ -610,17 +625,15 @@ namespace StremioXbox
             return !parsed.Host.EndsWith("web.stremio.com", StringComparison.OrdinalIgnoreCase);
         }
 
-        // Host and path, with long path segments (addon configs, API keys) shortened.
+        // Addons can place credentials in any path segment, including short ones.
         private static string DescribeUri(string uri)
         {
             if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed))
             {
-                return uri.Length > 120 ? uri.Substring(0, 120) + "..." : uri;
+                return "(invalid URL)";
             }
 
-            var segments = parsed.AbsolutePath.Split('/').Select(segment => segment.Length > 32 ? "<" + segment.Length + " chars>" : segment);
-            var text = parsed.Host + string.Join("/", segments) + (parsed.Query.Length > 0 ? "?<query>" : string.Empty);
-            return text.Length > 200 ? text.Substring(0, 200) + "..." : text;
+            return parsed.Host;
         }
 
         private void LogRequest(string level, string text)
@@ -667,22 +680,21 @@ namespace StremioXbox
                 return;
             }
 
-            var width = RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : Window.Current.Bounds.Width;
-            var height = RootGrid.ActualHeight > 0 ? RootGrid.ActualHeight : Window.Current.Bounds.Height;
             try
             {
-                if (_pageZoom >= 0.999)
-                {
-                    await core.CallDevToolsProtocolMethodAsync("Emulation.clearDeviceMetricsOverride", "{}");
-                }
-                else
-                {
-                    await core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", string.Format(
-                        "{{\"width\":{0},\"height\":{1},\"deviceScaleFactor\":{2},\"mobile\":false}}",
-                        (int)Math.Round(width / _pageZoom), (int)Math.Round(height / _pageZoom), Num(_pageZoom)));
-                }
-
-                Log("info", string.Format("Page zoom {0}% (window {1}x{2})", Math.Round(_pageZoom * 100), Math.Round(width), Math.Round(height)));
+                await core.ExecuteScriptAsync(@"(function(scale) {
+                    const old = document.getElementById('__sx-scale');
+                    if (old) old.remove();
+                    if (scale !== 1) {
+                        const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                        const style = document.createElement('style');
+                        style.id = '__sx-scale';
+                        style.textContent = 'html { font-size: ' + (size * scale) + 'px !important; }';
+                        document.head.appendChild(style);
+                    }
+                    document.querySelector('.__sx-focus')?.scrollIntoView({block:'nearest', inline:'nearest'});
+                })(" + Num(_pageZoom) + ")");
+                Log("info", "Interface size " + Math.Round(_pageZoom * 100) + "%");
             }
             catch (Exception ex)
             {
@@ -738,7 +750,7 @@ namespace StremioXbox
         private void OnPadPolled(Windows.Gaming.Input.GamepadReading reading)
         {
             // Hidden while the native player is up; frozen while the debug log or a text dialog is open.
-            var visible = _cursorMode && PlayerLayer.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+            var visible = _cursorMode && PlayerLayer.Visibility != Visibility.Visible && Preferences.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
             if (CursorLayer.Visibility != visible)
             {
                 CursorLayer.Visibility = visible;
@@ -790,7 +802,7 @@ namespace StremioXbox
             SendMouse("mouseReleased", "left", 1, 0);
         }
 
-        // Trusted input through DevTools; coordinates are page CSS px (DIPs divided by the page zoom).
+        // The web viewport and cursor use the same coordinates at every interface size.
         private void SendMouse(string type, string button, int clickCount, double deltaY)
         {
             var core = _webView?.CoreWebView2;
@@ -801,7 +813,7 @@ namespace StremioXbox
 
             var json = string.Format(
                 "{{\"type\":\"{0}\",\"x\":{1},\"y\":{2},\"button\":\"{3}\",\"clickCount\":{4},\"deltaX\":0,\"deltaY\":{5}}}",
-                type, Num(_cursorX / _pageZoom), Num(_cursorY / _pageZoom), button, clickCount, Num(deltaY));
+                type, Num(_cursorX), Num(_cursorY), button, clickCount, Num(deltaY));
             _ = SendDevToolsAsync(core, "Input.dispatchMouseEvent", json);
         }
 
@@ -931,9 +943,14 @@ namespace StremioXbox
 
         private void OnNavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
         {
+            if (sender != _webView)
+            {
+                return;
+            }
+
             if (args.IsSuccess)
             {
-                Log("info", "Loaded " + sender.Source);
+                Log("info", "Loaded " + sender.Source?.Host);
                 SendConfigToPage();
                 if (PlayerLayer.Visibility != Visibility.Visible)
                 {
@@ -975,6 +992,12 @@ namespace StremioXbox
         {
             if (_webView?.CoreWebView2 == null)
             {
+                if (_statusRetry)
+                {
+                    _statusRetry = false;
+                    _ = RecoverPageAsync(CoreWebView2ProcessFailedKind.BrowserProcessExited);
+                }
+
                 return;
             }
 
@@ -1032,6 +1055,8 @@ namespace StremioXbox
             _webView = null;
             if (old != null)
             {
+                old.WebMessageReceived -= OnWebMessageReceived;
+                old.NavigationCompleted -= OnNavigationCompleted;
                 RootGrid.Children.Remove(old);
                 try
                 {
@@ -1315,6 +1340,7 @@ namespace StremioXbox
         // title, resume position and subtitles are known (a few seconds at most).
         private void ShowPreparing(double session, string title, string text)
         {
+            Preferences.Visibility = Visibility.Collapsed;
             if (!_nativePlayerEnabled)
             {
                 return;
@@ -1327,11 +1353,6 @@ namespace StremioXbox
 
             _preparing = true;
             _startOverRequested = false;
-            lock (_subtitleFiles)
-            {
-                _subtitleFiles.Clear(); // Kept only for one title's audio switches.
-            }
-
             LoadingKeys.Text = "B  Back";
             _preparingSession = session;
             _preparingSince = DateTime.UtcNow;
@@ -1694,6 +1715,18 @@ namespace StremioXbox
             item.ApplyDisplayProperties(props);
         }
 
+        private void OnMemoryLevelChanged(object sender, object args)
+        {
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.High, UpdateCacheBudget);
+        }
+
+        private void UpdateCacheBudget()
+        {
+            var level = MemoryManager.AppMemoryUsageLevel;
+            _cache?.SetMemoryPressure(_inBackground || level == AppMemoryUsageLevel.High ||
+                level == AppMemoryUsageLevel.OverLimit);
+        }
+
         // ---- App leaves the screen (Home button, another app) ------------------------------------------
         private void OnEnteredBackground(object sender, Windows.ApplicationModel.EnteredBackgroundEventArgs e)
         {
@@ -1703,6 +1736,7 @@ namespace StremioXbox
                 try
                 {
                     _inBackground = true;
+                    UpdateCacheBudget();
                     _gamepad.Stop();
                     UpdateDisplayRequest(MediaPlaybackState.None);
                     if (_mediaPlayer != null)
@@ -1734,6 +1768,7 @@ namespace StremioXbox
             _ = Dispatcher.RunAsync(CoreDispatcherPriority.High, () =>
             {
                 _inBackground = false;
+                UpdateCacheBudget();
                 _gamepad.Start();
                 if (_mediaPlayer != null)
                 {
@@ -1794,6 +1829,7 @@ namespace StremioXbox
                 {
                     var ahead = PickReadAheadBytes();
                     _cache = new HttpChunkCache(request.Url, probe.FinalUrl, probe.Size, _connections, ahead, LogAsync);
+                    UpdateCacheBudget();
                     if (request.StartPositionMs > 0)
                     {
                         _cache.HoldReadAhead(true); // Resuming further on: no read-ahead from the start (see ResumeAsync).
@@ -2153,7 +2189,7 @@ namespace StremioXbox
 
             var watch = Stopwatch.StartNew();
             var forward = await SeekAndWaitAsync(session, origin + TimeSpan.FromSeconds(seconds));
-            var back = await SeekAndWaitAsync(session, origin);
+            var back = player == _mediaPlayer && await SeekAndWaitAsync(session, origin);
             Log(forward && back ? "info" : "warn", string.Format("Restart seek before play (+{0} s, then {1:hh\\:mm\\:ss}) {2} in {3} ms",
                 seconds, origin, forward && back ? "done" : "timed out", watch.ElapsedMilliseconds));
         }
@@ -2205,6 +2241,11 @@ namespace StremioXbox
 
             var watch = Stopwatch.StartNew();
             var done = await SeekAndWaitAsync(session, target, true);
+            if (player != _mediaPlayer)
+            {
+                return TimeSpan.Zero;
+            }
+
             Log(done ? "info" : "warn", string.Format("Resume at {0:hh\\:mm\\:ss} {1} in {2} ms", target, done ? "done" : "timed out", watch.ElapsedMilliseconds));
             AddOsdNote("Resumed from " + FormatTime(target) + "   ·   LB to go back 10 s");
             return target;
@@ -2220,13 +2261,13 @@ namespace StremioXbox
             }
 
             var watch = Stopwatch.StartNew();
-            while (player == _mediaPlayer && watch.Elapsed < TimeSpan.FromSeconds(15) &&
+            while (player == _mediaPlayer && !_inBackground && watch.Elapsed < TimeSpan.FromSeconds(15) &&
                 !(session.PlaybackState == MediaPlaybackState.Playing && session.Position >= TimeSpan.FromSeconds(1)))
             {
                 await Task.Delay(100);
             }
 
-            if (player != _mediaPlayer)
+            if (player != _mediaPlayer || _inBackground)
             {
                 return;
             }
@@ -2243,6 +2284,11 @@ namespace StremioXbox
 
         private string DescribeRestartSeek()
         {
+            if (_restartSeekMode < 0)
+            {
+                return "automatic";
+            }
+
             var seconds = RestartSeekModes[_restartSeekMode];
             return seconds == 0 ? "off" : seconds > 0 ? "+" + seconds + " s after play" : "+" + (-seconds) + " s before play";
         }
@@ -2262,7 +2308,10 @@ namespace StremioXbox
             }
             finally
             {
-                session.SeekCompleted -= handler;
+                if (_mediaPlayer?.PlaybackSession == session)
+                {
+                    session.SeekCompleted -= handler;
+                }
                 if (_seekAbort == abort)
                 {
                     _seekAbort = null;
@@ -2336,10 +2385,10 @@ namespace StremioXbox
             var watch = Stopwatch.StartNew();
             var startBytes = cache.DownloadedBytes;
             var ratio = 0.0;
-            while (player == _mediaPlayer && watch.Elapsed < TimeSpan.FromSeconds(15))
+            while (player == _mediaPlayer && !_inBackground && watch.Elapsed < TimeSpan.FromSeconds(15))
             {
                 var buffered = cache.BufferedAheadBytes;
-                if (buffered >= most)
+                if (buffered >= most || cache.CachedToEnd)
                 {
                     break;
                 }
@@ -2373,6 +2422,16 @@ namespace StremioXbox
                 }
 
                 var video = DescribeMedia(sender, out var width, out var height, out var frameRate, out var transferFunction, out var subtype);
+                _videoSummary = width > 0 && height > 0 ? width + " × " + height : "";
+                if (frameRate > 0)
+                {
+                    _videoSummary += string.Format("   {0:0.##} fps", frameRate);
+                }
+
+                if (!string.IsNullOrWhiteSpace(subtype))
+                {
+                    _videoSummary += "   " + subtype;
+                }
                 Log("info", video);
                 UpdateLetterbox();
                 Log("info", "Letterbox bars: " + (Letterbox.Visibility == Visibility.Visible
@@ -2393,6 +2452,11 @@ namespace StremioXbox
 
                     Log("info", "Video range: " + range + " (decoder subtype " + subtype + ", transfer function " + (transferFunction?.ToString() ?? "unknown") + (fromName ? ", HDR from release name" : string.Empty) + ")");
                     Log("info", await _displayModes.SwitchAsync(width, height, frameRate, range));
+                    if (sender != _mediaPlayer)
+                    {
+                        return;
+                    }
+
                     if (range == VideoRange.Hdr10 && NameSaysDolbyVision(_current))
                     {
                         // Profile 7/8: the Xbox decodes Dolby Vision only for profile 5; the HDR10 base layer plays.
@@ -2408,17 +2472,22 @@ namespace StremioXbox
                 }
 
                 var origin = await ResumeAsync(sender);
-                if (origin > TimeSpan.Zero && !_startOverRequested)
-                {
-                    await WaitForResumeReadAsync(sender);
-                }
-
-                _cache?.HoldReadAhead(false);
                 if (sender != _mediaPlayer)
                 {
                     return;
                 }
 
+                if (origin > TimeSpan.Zero && !_startOverRequested && !_inBackground)
+                {
+                    await WaitForResumeReadAsync(sender);
+                }
+
+                if (sender != _mediaPlayer)
+                {
+                    return;
+                }
+
+                _cache?.HoldReadAhead(false);
                 if (_startOverRequested && origin > TimeSpan.Zero && !reopened)
                 {
                     // X during the resume seek: straight to the start, before buffering around the old spot.
@@ -2434,10 +2503,14 @@ namespace StremioXbox
                 }
 
                 // Also after a resume: without it (0.2.31) a 49 Mbps remux played 40 s of video in 100 s.
-                var restartSeek = reopened ? 0 : RestartSeekModes[_restartSeekMode];
+                var restartSeek = reopened ? 0 : RestartSeekModes[Math.Max(0, _restartSeekMode)];
                 if (restartSeek < 0)
                 {
                     await RestartSeekBeforePlayAsync(sender, -restartSeek, origin);
+                    if (sender != _mediaPlayer)
+                    {
+                        return;
+                    }
                 }
 
                 await PrebufferAsync(sender);
@@ -2453,7 +2526,15 @@ namespace StremioXbox
 
                 // The restart seek (see RestartSeekAfterPlayAsync) jumps ahead and back once playback runs. Done
                 // in view it looked like the video skipping, so it runs muted, behind the loading screen.
-                if (restartSeek > 0 && !_inBackground)
+                // A large remux may need the decoder's second read cursor realigned.
+                // Small clips with enough contiguous data for the whole jump can start directly.
+                // Larger files get the shortcut only when a full minute is already in memory.
+                var cache = _cache;
+                var duration = sender.PlaybackSession.NaturalDuration.TotalSeconds;
+                var minimumSeconds = cache != null && cache.Size <= 64L * 1024 * 1024 ? 12 : 60;
+                var bufferedSmallFile = cache != null && cache.Size <= cache.AheadBytes && duration > 0 &&
+                    (cache.CachedToEnd || cache.BufferedAheadBytes >= cache.Size * (minimumSeconds / duration));
+                if (restartSeek > 0 && !_inBackground && cache != null && (_restartSeekMode >= 0 || !bufferedSmallFile))
                 {
                     var wasMuted = sender.IsMuted;
                     sender.IsMuted = true;
@@ -2574,6 +2655,8 @@ namespace StremioXbox
 
         private void StopPlayback(bool resetDisplay)
         {
+            _seekAbort?.TrySetResult(false);
+            _seekAbort = null;
             if (_mediaPlayer != null)
             {
                 _mediaPlayer.MediaOpened -= OnMediaOpened;
@@ -2589,6 +2672,11 @@ namespace StremioXbox
             }
 
             Interlocked.Increment(ref _subtitleLoads); // Subtitle downloads for this source stop.
+            _current = null;
+            lock (_subtitleFiles)
+            {
+                _subtitleFiles.Clear();
+            }
             _externalSubtitleLanguages.Clear();
             _externalSubtitlesPending = 0;
             _starting = false;
@@ -2597,6 +2685,7 @@ namespace StremioXbox
             _scrubTarget = null;
             _scrubTimer?.Stop();
             _osdMessage = null;
+            _videoSummary = null;
             CloseMenu();
             UpNext.Visibility = Visibility.Collapsed;
             SkipIntro.Visibility = Visibility.Collapsed;
@@ -2728,7 +2817,7 @@ namespace StremioXbox
                 return;
             }
 
-            if (ahead >= cache.AheadBytes * 0.9)
+            if (cache.CachedToEnd || ahead >= cache.AheadBytes * 0.9)
             {
                 _slowChecks = 0; // Window full: the download waits for playback, so its rate says nothing.
                 return;
@@ -2913,6 +3002,12 @@ namespace StremioXbox
                 return true; // B closes the keyboard; do not also go back.
             }
 
+            if (Preferences.Visibility == Visibility.Visible)
+            {
+                Preferences.Visibility = Visibility.Collapsed;
+                return true;
+            }
+
             if (DebugPanel.Visibility == Visibility.Visible)
             {
                 SetDebugVisible(false);
@@ -2985,7 +3080,8 @@ namespace StremioXbox
             // PC keyboard for the app's own screens (player, error screen, debug log). The Stremio pages
             // themselves are driven from shell.js, which gets the keys while the page has focus.
             if (!IsXbox && !_keyboardVisible &&
-                (PlayerLayer.Visibility == Visibility.Visible || StatusLayer.Visibility == Visibility.Visible || DebugPanel.Visibility == Visibility.Visible))
+                (PlayerLayer.Visibility == Visibility.Visible || StatusLayer.Visibility == Visibility.Visible ||
+                 Preferences.Visibility == Visibility.Visible || DebugPanel.Visibility == Visibility.Visible))
             {
                 var repeat = args.KeyStatus.WasKeyDown;
                 PadButton? key = null;
@@ -3102,6 +3198,12 @@ namespace StremioXbox
                 return; // The Xbox keyboard takes the controller.
             }
 
+            if (Preferences.Visibility == Visibility.Visible)
+            {
+                HandlePreferenceButton(button);
+                return;
+            }
+
             if (button == PadButton.View)
             {
                 SetDebugVisible(DebugPanel.Visibility != Visibility.Visible);
@@ -3153,7 +3255,7 @@ namespace StremioXbox
                 }
                 else if (button == PadButton.Menu)
                 {
-                    _restartSeekMode = (_restartSeekMode + 1) % RestartSeekModes.Length;
+                    _restartSeekMode = _restartSeekMode + 1 == RestartSeekModes.Length ? -1 : _restartSeekMode + 1;
                     Log("info", "Restart seek: " + DescribeRestartSeek() + " (applies to the next playback)");
                     UpdateDebugHeader();
                 }
@@ -3170,6 +3272,14 @@ namespace StremioXbox
             if (PlayerLayer.Visibility == Visibility.Visible)
             {
                 HandlePlayerButton(button);
+                return;
+            }
+
+            if (button == PadButton.Y && StatusLayer.Visibility != Visibility.Visible)
+            {
+                _preferenceIndex = 0;
+                Preferences.Visibility = Visibility.Visible;
+                RenderPreferences();
                 return;
             }
 
@@ -3285,10 +3395,10 @@ namespace StremioXbox
                     TogglePause(session);
                     break;
                 case PadButton.Left:
-                    Scrub(session, -10, accelerate: true);
+                    Scrub(session, -_seekStep, accelerate: true);
                     break;
                 case PadButton.Right:
-                    Scrub(session, 10, accelerate: true);
+                    Scrub(session, _seekStep, accelerate: true);
                     break;
                 case PadButton.LeftTrigger:
                     Scrub(session, -30, accelerate: true);
@@ -4319,7 +4429,7 @@ namespace StremioXbox
                 _osdTimer.Tick += (sender, e) => UpdateOsd();
             }
 
-            _osdHideAt = DateTime.UtcNow.AddSeconds(4);
+            _osdHideAt = DateTime.UtcNow.AddSeconds(_controlsSeconds);
             Osd.Visibility = Visibility.Visible;
             UpdateOsd();
             _osdTimer.Start();
@@ -4350,6 +4460,14 @@ namespace StremioXbox
             var position = session.Position;
             OsdTitle.Text = _current?.DisplayTitle ?? string.Empty;
             OsdSubtitle.Text = _current?.DisplaySubtitle ?? string.Empty;
+            OsdStats.Visibility = _showStats ? Visibility.Visible : Visibility.Collapsed;
+            if (_showStats)
+            {
+                var seconds = duration.TotalSeconds;
+                var bitrate = seconds > 0 && _fileSize > 0 ? string.Format("   ·   {0:0.0} Mbps avg", _fileSize * 8.0 / seconds / 1000000) : "";
+                var buffer = _cache == null ? "" : "   ·   " + (_cache.BufferedAheadBytes >> 20) + " MB buffered";
+                OsdStats.Text = _videoSummary + bitrate + buffer;
+            }
             OsdSubtitle.Visibility = string.IsNullOrEmpty(OsdSubtitle.Text) ? Visibility.Collapsed : Visibility.Visible;
             OsdInfo.Text = _osdMessage ?? string.Empty;
             OsdInfo.Visibility = string.IsNullOrEmpty(_osdMessage) ? Visibility.Collapsed : Visibility.Visible;
@@ -4430,7 +4548,7 @@ namespace StremioXbox
                     return animation;
                 }
 
-                foreach (var element in new UIElement[] { Osd, TrackMenu, SkipIntro, UpNext, CenterIndicator, Toast, LoadingPanel })
+                foreach (var element in new UIElement[] { Osd, TrackMenu, SkipIntro, UpNext, CenterIndicator, Toast, LoadingPanel, Preferences })
                 {
                     ElementCompositionPreview.SetImplicitShowAnimation(element, Fade(0f, 1f, 220));
                     ElementCompositionPreview.SetImplicitHideAnimation(element, Fade(1f, 0f, 180));
@@ -4445,6 +4563,15 @@ namespace StremioXbox
         private void SetDebugVisible(bool visible)
         {
             DebugPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible)
+            {
+                RenderLog();
+            }
+        }
+
+        private void RenderLog()
+        {
+            DebugText.Text = string.Join("\n", _log.Skip(Math.Max(0, _log.Count - VisibleLogLines)));
         }
 
         private void UpdateDebugHeader()
@@ -4476,9 +4603,9 @@ namespace StremioXbox
                 _log.RemoveRange(0, _log.Count - 500);
             }
 
-            if (DebugText != null)
+            if (DebugPanel?.Visibility == Visibility.Visible)
             {
-                DebugText.Text = string.Join("\n", _log.Skip(Math.Max(0, _log.Count - VisibleLogLines)));
+                RenderLog();
             }
         }
     }

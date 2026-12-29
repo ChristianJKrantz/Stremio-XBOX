@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Graphics.Display.Core;
 
@@ -23,6 +24,13 @@ namespace StremioXbox.Core
     /// <summary>Switches the Xbox HDMI output mode to suit the video, and back.</summary>
     public sealed class DisplayModeManager
     {
+        // HDMI calls cannot be cancelled once submitted. Serialize them on the view's
+        // context and skip stale queued requests, including old fallback attempts.
+        private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
+        private int _request;
+        private bool _modeChanged;
+        private const string Superseded = "Display mode request superseded";
+
         /// <summary>Gets or sets a value indicating whether the output resolution follows the video (otherwise the highest is kept).</summary>
         public bool MatchResolution { get; set; }
 
@@ -31,6 +39,18 @@ namespace StremioXbox.Core
 
         /// <summary>Describes what the connected display reports, for the debug log.</summary>
         public static string DescribeDisplay()
+        {
+            try
+            {
+                return ReadDisplayInfo();
+            }
+            catch (Exception ex)
+            {
+                return "HDMI display information unavailable: " + ex.Message;
+            }
+        }
+
+        private static string ReadDisplayInfo()
         {
             var hdmi = HdmiDisplayInformation.GetForCurrentView();
             if (hdmi == null)
@@ -50,20 +70,81 @@ namespace StremioXbox.Core
 
         /// <summary>Requests the best display mode for the video.</summary>
         /// <returns>A description of the outcome, for the debug log.</returns>
-        public async Task<string> SwitchAsync(uint width, uint height, double frameRate, VideoRange range)
+        public Task<string> SwitchAsync(uint width, uint height, double frameRate, VideoRange range)
         {
-            var hdmi = HdmiDisplayInformation.GetForCurrentView();
-            if (hdmi == null)
-            {
-                return "No HDMI display information; mode not changed";
-            }
+            return ApplyAsync(height, frameRate, range);
+        }
 
+        /// <summary>Returns the display to the console's default mode.</summary>
+        public Task ResetAsync()
+        {
+            return ApplyAsync(0, 0, null);
+        }
+
+        private async Task<string> ApplyAsync(uint height, double frameRate, VideoRange? range)
+        {
+            var request = Interlocked.Increment(ref _request);
+            await _gate.WaitAsync();
+            try
+            {
+                if (request != Volatile.Read(ref _request))
+                {
+                    return Superseded;
+                }
+
+                if (!range.HasValue)
+                {
+                    await RestoreDefaultAsync();
+                    return "Display reset requested";
+                }
+
+                string failure;
+                try
+                {
+                    var hdmi = HdmiDisplayInformation.GetForCurrentView();
+                    if (hdmi == null)
+                    {
+                        return "No HDMI display information; mode not changed";
+                    }
+
+                    var result = await TrySwitchAsync(hdmi, request, height, frameRate, range.Value);
+                    if (result.Applied)
+                    {
+                        _modeChanged = true;
+                        return result.Message;
+                    }
+
+                    failure = result.Message;
+                }
+                catch (Exception ex)
+                {
+                    failure = "Display mode request failed: " + ex.Message;
+                }
+
+                // A new video may have superseded a queued reset. Don't leave the
+                // old video's HDR output active when the new mode was refused.
+                if (_modeChanged && request == Volatile.Read(ref _request))
+                {
+                    await RestoreDefaultAsync();
+                }
+
+                return failure;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        private async Task<(bool Applied, string Message)> TrySwitchAsync(
+            HdmiDisplayInformation hdmi, int request, uint height, double frameRate, VideoRange range)
+        {
             var modes = hdmi.GetSupportedDisplayModes().Where(m => !m.StereoEnabled).ToList();
             var option = PickHdrOption(modes, range);
             var candidates = modes.Where(m => Supports(m, option)).ToList();
             if (candidates.Count == 0)
             {
-                return "No display mode supports " + option + "; mode not changed";
+                return (false, "No display mode supports " + option);
             }
 
             var maxHeight = candidates.Max(m => m.ResolutionHeightInRawPixels);
@@ -84,27 +165,40 @@ namespace StremioXbox.Core
             var refused = new List<string>();
             foreach (var mode in ordered)
             {
+                if (request != Volatile.Read(ref _request))
+                {
+                    return (false, Superseded);
+                }
+
                 if (await hdmi.RequestSetCurrentDisplayModeAsync(mode, option))
                 {
                     var matched = MatchRefreshRate && frameRate > 1 && RefreshPenalty(mode.RefreshRate, frameRate, currentRefresh) < 100;
-                    return string.Format("Display mode set: {0} {1} for {2:0.###} fps ({3}; {4}p offers {5} Hz{6})",
-                        Describe(mode), option, frameRate, matched ? "matches the video" : "no rate fits the video, kept near " + currentRefresh.ToString("0.###") + " Hz",
+                    var message = string.Format("Display mode set: {0} {1} for {2:0.###} fps ({3}; {4}p offers {5} Hz{6})",
+                        Describe(mode), option, frameRate, matched ? "matches the video" : "previous rate " + currentRefresh.ToString("0.###") + " Hz",
                         atOrAbove, rates, refused.Count > 0 ? "; refused " + string.Join(", ", refused) : string.Empty);
+                    return (true, message);
                 }
 
                 refused.Add(Describe(mode));
             }
 
-            return "Every display mode request was refused (" + option + "; " + string.Join(", ", refused) + ")";
+            return (false, "Every display mode request was refused (" + option + "; " + string.Join(", ", refused) + ")");
         }
 
-        /// <summary>Returns the display to the console's default mode.</summary>
-        public async Task ResetAsync()
+        private async Task RestoreDefaultAsync()
         {
-            var hdmi = HdmiDisplayInformation.GetForCurrentView();
-            if (hdmi != null)
+            try
             {
-                await hdmi.SetDefaultDisplayModeAsync();
+                var hdmi = HdmiDisplayInformation.GetForCurrentView();
+                if (hdmi != null)
+                {
+                    await hdmi.SetDefaultDisplayModeAsync();
+                    _modeChanged = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                FileLog.Write("warn", "Display reset failed: " + ex.Message);
             }
         }
 
@@ -147,7 +241,7 @@ namespace StremioXbox.Core
         // too, ranked after an exact one: 30 fps gets 30 or 60 Hz first, then 29.97 or 59.94 Hz.
         // 0.2.3 and earlier allowed only 0.05 Hz, so on a TV offering 23.976/59.94 Hz a 30 fps file matched
         // nothing and fell back to the rate nearest 30, 23.976 Hz, which drops every fifth frame (skipping).
-        // With no multiple at all, the console's current rate is kept rather than the nearest one.
+        // If no multiple exists, stay near the current rate unless it would drop frames.
         private static double RefreshPenalty(double refreshRate, double frameRate, double currentRefresh)
         {
             for (var multiple = 1; multiple <= 5; multiple++)
@@ -160,7 +254,9 @@ namespace StremioXbox.Core
                 }
             }
 
-            return 100 + Math.Abs(refreshRate - currentRefresh);
+            return refreshRate < frameRate
+                ? 1000 + (frameRate - refreshRate)
+                : 100 + Math.Abs(refreshRate - currentRefresh);
         }
 
         private static string Describe(HdmiDisplayMode mode)

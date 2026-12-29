@@ -27,13 +27,26 @@ internal static class Program
 
     private static byte At(long p) => (byte)((p * 31) ^ (p >> 11));
 
-    private static async Task Main()
+    private static int _faults;
+
+    private static async Task Main(string[] args)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--memory") >= 0)
+        {
+            await VerifyMemoryPressure(url);
+            return;
+        }
+
+        if (Array.IndexOf(args, "--recovery") >= 0)
+        {
+            await VerifyRecovery(url);
+            return;
+        }
 
         var log = new List<string>();
         var cache = new HttpChunkCache(url, new Uri(url), FileSize, 6, 256L << 20, (level, text) => { lock (log) { log.Add(level + " " + text); } });
@@ -127,6 +140,84 @@ internal static class Program
         cache.Dispose();
     }
 
+    private static async Task VerifyMemoryPressure(string url)
+    {
+        const long normalAhead = 96L << 20;
+        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 4, normalAhead, (level, text) => { }))
+        {
+            await WaitForBuffer(cache, 64L << 20);
+            var before = cache.ChunksInMemory;
+            // The decoder asks for the MKV index while the system cuts the memory budget.
+            var tailRead = ReadRange(cache, FileSize - (2 << 20), 2 << 20, "index");
+            cache.SetMemoryPressure(true);
+            cache.SetMemoryPressure(true);
+            await tailRead;
+            if (cache.ChunksInMemory > 32 || cache.AheadBytes > (32L << 20))
+            {
+                throw new Exception("Cache did not trim under pressure.");
+            }
+
+            cache.SeekStarted(true);
+            await ReadRange(cache, 600L << 20, 40 << 20, "constrained seek");
+            await WaitForBuffer(cache, cache.AheadBytes);
+            await Task.Delay(750);
+            var trimmed = cache.ChunksInMemory;
+            if (trimmed > 32 || cache.BufferedAheadBytes > (32L << 20))
+            {
+                throw new Exception("Speculative downloads exceeded the constrained budget.");
+            }
+
+            cache.SetMemoryPressure(false);
+            await WaitForBuffer(cache, 64L << 20);
+            if (cache.AheadBytes != normalAhead)
+            {
+                throw new Exception("Read-ahead capacity was not restored.");
+            }
+
+            await ReadRange(cache, 640L << 20, 2 << 20, "after pressure");
+            Console.WriteLine("Cached MiB before/limited/restored: {0}/{1}/{2}. All data verified.", before, trimmed, cache.ChunksInMemory);
+        }
+    }
+
+    private static async Task WaitForBuffer(HttpChunkCache cache, long bytes)
+    {
+        var watch = Stopwatch.StartNew();
+        while (cache.BufferedAheadBytes < bytes)
+        {
+            if (watch.Elapsed > TimeSpan.FromSeconds(30))
+            {
+                throw new TimeoutException("Read-ahead stalled at " + cache.BufferedAheadBytes + " bytes.");
+            }
+
+            await Task.Delay(50);
+        }
+    }
+
+    // Run with --recovery to exercise invalid and interrupted responses independently of timing runs.
+    private static async Task VerifyRecovery(string url)
+    {
+        var faultyUrl = new Uri(url + "?faults");
+        using (var cache = new HttpChunkCache(url, faultyUrl, FileSize, 1, 2L << 20, (level, text) => { }))
+        {
+            await ReadRange(cache, 0, 1 << 20, "recovery");
+            if (_faults < 4)
+            {
+                throw new Exception("The cache accepted a malformed response.");
+            }
+
+            var buffer = new Windows.Storage.Streams.Buffer(64);
+            try
+            {
+                await cache.ReadAsync(0, buffer, 0, 64, new CancellationToken(true));
+                throw new Exception("A cancelled cache hit returned data.");
+            }
+            catch (OperationCanceledException)
+            {
+                Console.WriteLine("Invalid ranges, interrupted transfer, cancelled cache hit: verified OK");
+            }
+        }
+    }
+
     private static async Task<long> ReadRange(HttpChunkCache cache, long start, long length, string what)
     {
         var watch = Stopwatch.StartNew();
@@ -214,7 +305,12 @@ internal static class Program
 
                     try
                     {
-                        await Send(stream, from, to);
+                        var fault = requestLine.Contains("?faults") && from == 0 ? Interlocked.Increment(ref _faults) : 0;
+                        await Send(stream, from, to, fault);
+                        if (fault == 3)
+                        {
+                            return; // Simulate the server closing halfway through the response.
+                        }
                     }
                     finally
                     {
@@ -232,7 +328,7 @@ internal static class Program
         }
     }
 
-    private static async Task Send(NetworkStream stream, long from, long to)
+    private static async Task Send(NetworkStream stream, long from, long to, int fault)
     {
         bool cold;
         lock (Served)
@@ -242,10 +338,21 @@ internal static class Program
         }
 
         await Task.Delay(cold ? ColdMs : 150);
+        if (fault == 1)
+        {
+            from++;
+            to++;
+        }
+
+        var size = fault == 2 ? FileSize + 1 : FileSize;
         var header = "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\n" +
-            "Content-Range: bytes " + from + "-" + to + "/" + FileSize + "\r\nContent-Length: " + (to - from + 1) + "\r\n\r\n";
+            "Content-Range: bytes " + from + "-" + to + "/" + size + "\r\nContent-Length: " + (to - from + 1) + "\r\n\r\n";
         var headerBytes = Encoding.ASCII.GetBytes(header);
         await stream.WriteAsync(headerBytes, 0, headerBytes.Length);
+        if (fault == 3)
+        {
+            to = from + (to - from) / 2;
+        }
         var block = new byte[64 * 1024];
         var watch = Stopwatch.StartNew();
         long sent = 0;

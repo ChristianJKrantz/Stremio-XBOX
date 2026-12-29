@@ -219,6 +219,55 @@ async function openPlayer() {
     check('F next episode plays', play3.url === 'https://cdn.example/Breaking.Bad.S01E02.mkv', play3);
     check('F first session saved and unloaded before the next Load', actions().filter(function (a) { return a !== 'Player.PausedChanged'; }).slice(0, 3).join() === 'Player.TimeChanged,Unload,Load', actions());
 
+    // Some core builds emit stremio:/// links. A valid player handoff must keep the native loading screen.
+    function requestNext(session, link) {
+        playerState = function () {
+            const state = realState();
+            if (state.nextVideo) { state.nextVideo.deepLinks.player = link; }
+            return state;
+        };
+        posts = [];
+        coreLog = [];
+        send({ type: 'player', event: 'next', session });
+    }
+    const episode4 = await encodeStream({ url: 'https://cdn.example/episode4.mkv' });
+    requestNext(play3.session, 'stremio:///player/' + episode4);
+    const next4 = await waitFor(() => postsOf('play')[0], 2500);
+    check('F stremio link reaches the native player without dismissing loading',
+        next4 && next4.url === 'https://cdn.example/episode4.mkv' && !postsOf('playerIdle').length, posts);
+
+    // A web-only stream must release the previous episode's native loading screen.
+    const external = await encodeStream({ externalUrl: 'https://example.org/video' });
+    requestNext(next4.session, '#/player/' + external);
+    await waitFor(() => postsOf('playerIdle').length, 1000);
+    check('F web-only next episode releases loading', postsOf('playerIdle').length === 1 && !postsOf('preparing').length, posts);
+    history.back();
+    await sleep(50);
+
+    await openPlayer();
+    const next5 = await waitFor(() => postsOf('play')[0], 2500);
+    requestNext(next5.session, '#/player/%XX');
+    await waitFor(() => postsOf('playerIdle').length, 1000);
+    check('F malformed next link releases loading', postsOf('playerIdle').length === 1 && !postsOf('preparing').length, posts);
+    history.back();
+    await sleep(50);
+    posts = [];
+    await openPlayer();
+    const next6 = await waitFor(() => postsOf('play')[0], 2500);
+    let finishDecoding;
+    sandbox.Response = class extends Response {
+        text() { return new Promise(resolve => { finishDecoding = resolve; }); }
+    };
+    requestNext(next6.session, '#/player/' + episode4);
+    await waitFor(() => finishDecoding, 1000);
+    send({ type: 'player', event: 'cancel', session: next6.session });
+    finishDecoding(JSON.stringify({ url: 'https://cdn.example/episode4.mkv' }));
+    sandbox.Response = Response;
+    await sleep(550);
+    check('F Back during next episode decode cancels handoff', !postsOf('preparing').length &&
+        !postsOf('play').length && !location.hash.startsWith('#/player/'), posts);
+    playerState = realState;
+
     // I: Stremio put its player page in the history twice (Continue Watching): the one step back lands on
     // it again, so the page goes back to where the viewer was, and that never starts a second playback.
     posts = []; coreLog = [];
@@ -239,6 +288,25 @@ async function openPlayer() {
         send({ type: 'player', event: 'stopped', session: playI.session, time: 1000, duration: 2000, paused: false });
         await sleep(50);
     }
+    posts = [];
+    sandbox.history.pushState(null, '', playerI);
+    const replay = await waitFor(() => postsOf('play')[0], 2500);
+    check('I immediate replay allowed after stopping a doubled route', replay && replay.session !== playI.session, posts);
+    if (replay) { send({ type: 'player', event: 'stopped', session: replay.session }); }
+
+    posts = [];
+    await openPlayer();
+    const finalEpisode = await waitFor(() => postsOf('play')[0], 2500);
+    const savedGetState = core.getState;
+    core.getState = () => new Promise(() => {});
+    coreLog = [];
+    const ended = { type: 'player', event: 'ended', session: finalEpisode.session };
+    send(ended);
+    send(ended);
+    await waitFor(() => postsOf('playerIdle').length, 4500);
+    check('I stalled next state releases loading and unloads once', postsOf('playerIdle').length === 1 &&
+        actions().join() === 'Player.Ended,Unload', actions());
+    core.getState = savedGetState;
 
     // G: one controller input. The page sees no gamepad, and connect events never reach Stremio.
     check('G page sees no gamepad', sandbox.navigator.getGamepads().length === 0, sandbox.navigator.getGamepads());

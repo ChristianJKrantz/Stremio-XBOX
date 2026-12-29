@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Windows.Gaming.Input;
 using Windows.UI.Xaml;
@@ -25,7 +26,7 @@ namespace StremioXbox.Core
     }
 
     /// <summary>
-    /// Polls the first connected controller (independent of which XAML element has focus)
+    /// Polls all connected controllers (independent of which XAML element has focus)
     /// and raises <see cref="Pressed"/> on button-down, with auto-repeat for held directions.
     /// </summary>
     public sealed class GamepadInput
@@ -36,14 +37,23 @@ namespace StremioXbox.Core
         private static readonly TimeSpan RepeatInterval = TimeSpan.FromMilliseconds(110);
 
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        private uint _previous;
+        private struct PadState
+        {
+            public uint Buttons;
+            public uint Suppressed;
+            public bool Horizontal;
+            public bool StickActive;
+        }
+
+        // Swap the snapshots every poll so disconnected pads disappear without allocating per frame.
+        private Dictionary<Gamepad, PadState> _previous = new Dictionary<Gamepad, PadState>();
+        private Dictionary<Gamepad, PadState> _current = new Dictionary<Gamepad, PadState>();
+        private Gamepad _active;
         private PadButton? _held;
         private static readonly PadButton[] Buttons = (PadButton[])Enum.GetValues(typeof(PadButton));
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private TimeSpan _nextRepeat;
         private bool _resuming;
-        private uint _suppressed;
-        private bool _horizontal;
 
         public GamepadInput()
         {
@@ -68,7 +78,9 @@ namespace StremioXbox.Core
         {
             _timer.Stop();
             _held = null;
-            _previous = 0;
+            _previous.Clear();
+            _current.Clear();
+            _active = null;
             _resuming = true;
         }
 
@@ -81,16 +93,64 @@ namespace StremioXbox.Core
         private void Poll()
         {
             var pads = Gamepad.Gamepads;
-            if (pads.Count == 0)
+            Gamepad selected = null;
+            var reading = default(GamepadReading);
+            uint newlyPressed = 0;
+            var bestPriority = -1;
+            for (var i = 0; i < pads.Count; i++)
             {
-                _previous = 0;
-                _held = null;
-                _suppressed = 0;
-                _resuming = false;
-                return;
+                var pad = pads[i];
+                var sample = pad.GetCurrentReading();
+                _previous.TryGetValue(pad, out var state);
+                var buttons = ReadButtons(sample, ref state);
+                // Suppress only buttons carried over from the system UI on this pad.
+                state.Suppressed = _resuming ? buttons : state.Suppressed & buttons;
+                buttons &= ~state.Suppressed;
+                var pressed = buttons & ~state.Buttons;
+                state.Buttons = buttons;
+                _current[pad] = state;
+
+                // One action source per tick prevents two simultaneous A presses from
+                // activating a title and then immediately choosing its first option.
+                var cursorMoving = StickIsCursor && MovingCursor(sample);
+                var priority = pressed != 0 ? 2 : cursorMoving ? 1 : 0;
+                if (priority > bestPriority || (priority == bestPriority && pad == _active))
+                {
+                    selected = pad;
+                    reading = sample;
+                    newlyPressed = pressed;
+                    bestPriority = priority;
+                }
             }
 
-            var reading = pads[0].GetCurrentReading();
+            _resuming = false;
+            _previous.Clear();
+            var spare = _previous;
+            _previous = _current;
+            _current = spare;
+
+            if (_active != selected)
+            {
+                _active = selected;
+                _held = null;
+            }
+
+            if (selected != null)
+            {
+                Dispatch(_previous[selected].Buttons, newlyPressed);
+                Polled?.Invoke(reading);
+            }
+        }
+
+        private static bool MovingCursor(GamepadReading reading)
+        {
+            var x = reading.LeftThumbstickX;
+            var y = reading.LeftThumbstickY;
+            return x * x + y * y > 0.15 * 0.15 || Math.Abs(reading.RightThumbstickY) > 0.2;
+        }
+
+        private uint ReadButtons(GamepadReading reading, ref PadState pad)
+        {
             var buttons = reading.Buttons;
             var stickX = StickIsCursor ? 0 : reading.LeftThumbstickX;
             var stickY = StickIsCursor ? 0 : reading.LeftThumbstickY;
@@ -103,12 +163,12 @@ namespace StremioXbox.Core
 
             // Keep a diagonal tilt on one axis until the other clearly dominates.
             var difference = Math.Abs(stickX) - Math.Abs(stickY);
-            if (!_held.HasValue || Math.Abs(difference) > 0.15)
+            if (!pad.StickActive || Math.Abs(difference) > 0.15)
             {
-                _horizontal = difference > 0;
+                pad.Horizontal = difference > 0;
             }
 
-            if (_horizontal)
+            if (pad.Horizontal)
             {
                 stickY = 0;
             }
@@ -116,6 +176,7 @@ namespace StremioXbox.Core
             {
                 stickX = 0;
             }
+            pad.StickActive = Math.Abs(stickX) > StickThreshold || Math.Abs(stickY) > StickThreshold;
             uint state = 0;
 
             void Set(PadButton button, bool on)
@@ -141,19 +202,12 @@ namespace StremioXbox.Core
             Set(PadButton.LeftTrigger, reading.LeftTrigger > TriggerThreshold);
             Set(PadButton.RightTrigger, reading.RightTrigger > TriggerThreshold);
 
-            // Ignore only the buttons carried over from the system UI. A held
-            // trigger must not lock out every other button after resuming.
-            if (_resuming)
-            {
-                _suppressed = state;
-                _resuming = false;
-            }
+            return state;
+        }
 
-            _suppressed &= state;
-            state &= ~_suppressed;
+        private void Dispatch(uint state, uint newlyPressed)
+        {
             var now = _clock.Elapsed;
-            var newlyPressed = state & ~_previous;
-            _previous = state;
 
             foreach (var button in Buttons)
             {
@@ -183,8 +237,6 @@ namespace StremioXbox.Core
                     Pressed?.Invoke(_held.Value);
                 }
             }
-
-            Polled?.Invoke(reading);
         }
     }
 }

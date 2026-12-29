@@ -40,7 +40,7 @@
             }
         }
     }
-    var lastHandledStream = null;
+    var pendingDecode = null;
     // Where the viewer was before Stremio's player page, to return there when that page stays behind the
     // native player (see leaveWebPlayer).
     var lastPageHash = '#/';
@@ -1066,10 +1066,14 @@
         if (!title) {
             return false;
         }
+        var route = location.hash;
         lookUpTitle(title.id).then(function (info) {
+            if (location.hash !== route || current() !== from || openOverlay()) {
+                return;
+            }
             if (info.playLink) {
                 log('info', 'Continue Watching: resuming "' + ((info.libraryItem && info.libraryItem.name) || title.id) + '" with its last stream');
-                location.hash = info.playLink.replace(/^#?/, '#');
+                location.hash = linkHash(info.playLink);
             } else if (from.isConnected) {
                 from.click();
             }
@@ -1104,7 +1108,7 @@
     function lookUpTitle(id) {
         var models = ['continue_watching_preview', 'continue_watching', 'library', 'board', 'discover', 'search', 'meta_details'];
         return Promise.all(models.map(function (model) {
-            return coreCall(function (core) { return core.getState(model); }, null);
+            return readCoreState(model);
         })).then(function (states) {
             // Library entries come in three shapes: a full one (meta_details: state with timeOffset, video_id),
             // a Continue Watching one (progress in percent, state with only videoId) and the Library page's
@@ -1182,8 +1186,9 @@
             return;
         }
         optionsReturn = from;
+        var route = location.hash;
         lookUpTitle(title.id).then(function (info) {
-            if (!document.body || document.getElementById('__sx-menu')) {
+            if (!document.body || optionsReturn !== from || location.hash !== route || current() !== from || openOverlay()) {
                 return;
             }
             var item = info.libraryItem;
@@ -1196,12 +1201,12 @@
             var progress = info.hasProgress ? (item.state.timeOffset || 0) : 0;
             var hasProgress = !!info.hasProgress;
             if (resume) {
-                choices.push({ label: info.continueWatching || hasProgress ? 'Resume' : 'Play', run: function () { location.hash = resume.replace(/^#?/, '#'); } });
+                choices.push({ label: info.continueWatching || hasProgress ? 'Resume' : 'Play', run: function () { location.hash = linkHash(resume); } });
                 if (hasProgress) {
                     choices.push({ label: 'Play from Beginning', run: function () {
                         startOver = { videos: [item.state.video_id, title.videoId, title.id].filter(Boolean), until: Date.now() + 120000 };
                         log('info', 'Play from Beginning: ' + startOver.videos.join(' / ') + (progress ? ' (saved at ' + Math.round(progress / 1000) + ' s)' : ''));
-                        location.hash = resume.replace(/^#?/, '#');
+                        location.hash = linkHash(resume);
                     } });
                 }
             }
@@ -1418,7 +1423,7 @@
     }
 
     // stremio-core encodes the stream as: JSON -> zlib -> standard base64 -> percent-encoding.
-    function decodeStream(encoded) {
+    async function decodeStream(encoded) {
         var binary = atob(decodeURIComponent(encoded));
         var bytes = new Uint8Array(binary.length);
         for (var i = 0; i < binary.length; i++) {
@@ -1537,6 +1542,7 @@
     var CORE_INFO_TIMEOUT_MS = 3500;
     var NEXT_POLL_MS = 5000;
     var session = null;
+    var pendingNext = null;
 
     function coreAvailable() {
         return !!(window.core && typeof window.core.dispatch === 'function' && typeof window.core.getState === 'function');
@@ -1557,6 +1563,19 @@
         }
     }
 
+    // A stalled state read should not block playback or the Up Next screen indefinitely.
+    function readCoreState(model) {
+        var result = coreCall(function (core) { return core.getState(model); }, null);
+        var timer;
+        var deadline = new Promise(function (resolve) {
+            timer = setTimeout(function () {
+                log('warn', 'Stremio state timed out: ' + model);
+                resolve(null);
+            }, CORE_INFO_TIMEOUT_MS);
+        });
+        return Promise.race([result, deadline]).finally(function () { clearTimeout(timer); });
+    }
+
     function coreDispatch(action, field) {
         return coreCall(function (core) { return core.dispatch(action, field); }, null);
     }
@@ -1566,7 +1585,7 @@
     }
 
     function playerState() {
-        return coreCall(function (core) { return core.getState('player'); }, null);
+        return readCoreState('player');
     }
 
     // The title's main country of production (Cinemeta lists it first: "Japan, United States"). The app
@@ -1588,7 +1607,7 @@
 
     function stremioSettings() {
         var fallback = (readProfile() || {}).settings || {};
-        return coreCall(function (core) { return core.getState('ctx'); }, null).then(function (ctx) {
+        return readCoreState('ctx').then(function (ctx) {
             return (ctx && ctx.profile && ctx.profile.settings) || fallback;
         });
     }
@@ -1780,16 +1799,24 @@
         }
     }
 
-    function navigateTo(link) {
-        var hash = link.charAt(0) === '#' ? link : '#' + link.replace(/^stremio:\/\/\/?/, '/');
-        log('info', 'Next video: ' + hash.slice(0, 120));
-        location.hash = hash;
+    function linkHash(link) {
+        if (typeof link !== 'string' || !link) { return ''; }
+        return '#/' + link.replace(/^(?:stremio:\/\/|#)?\/?/i, '');
+    }
+
+    function releaseNextScreen() {
+        if (pendingNext) {
+            pendingNext = null;
+            post({ type: 'playerIdle' });
+        }
     }
 
     // Playback ended (auto) or the viewer asked for the next episode: same choices as Stremio Web.
     // Ended with binge watching on: the next episode's binge stream, else its stream list.
     // Ended with binge watching off: stay where we are. Asked for next: binge stream, else stream list.
     function finishSession(s, message, ended) {
+        if (s.finishing) { return; }
+        s.finishing = true;
         reportTime(s, message);
         if (ended && s.loadRequested) {
             playerAction('Ended');
@@ -1798,13 +1825,16 @@
             if (session !== s) { return; }
             var next = results[0] && results[0].nextVideo;
             var links = (next && next.deepLinks) || {};
-            var target = !ended || results[1].bingeWatching !== false ? (links.player || links.metaDetailsStreams || null) : null;
+            var advance = !ended || results[1].bingeWatching !== false;
+            var target = advance ? linkHash(links.player) || linkHash(links.metaDetailsStreams) : '';
             endSession(s, null);
-            if (target) {
-                navigateTo(target);
+            if (/^#\/player\/[^/?]+/.test(target) && target !== location.hash) {
+                pendingNext = { route: target, session: s.id };
+            } else {
+                post({ type: 'playerIdle' });
             }
-            if (!target || !/^#\/player\//.test(target.charAt(0) === '#' ? target : '#' + target)) {
-                post({ type: 'playerIdle' }); // The app leaves its loading screen; a player route posts 'preparing' instead.
+            if (target) {
+                location.hash = target;
             }
         });
     }
@@ -1846,12 +1876,19 @@
             case 'cancel':
             case 'failed':
                 if (s) { endSession(s, null); }
+                if (pendingNext && pendingNext.session === message.session) {
+                    if (location.hash === pendingNext.route) {
+                        pendingDecode = { route: location.hash }; // Invalidate the decode, even before history.back() completes.
+                        history.back();
+                    }
+                    pendingNext = null;
+                }
                 break;
             case 'ended':
             case 'next':
                 if (s) {
                     finishSession(s, message, message.event === 'ended');
-                } else if (!session) {
+                } else if (!session && !pendingNext) {
                     post({ type: 'playerIdle' });
                 }
                 break;
@@ -1919,6 +1956,9 @@
     }
 
     function onRouteChanged() {
+        if (pendingNext && pendingNext.route !== location.hash) {
+            releaseNextScreen();
+        }
         updateBackState();
         if (routeKey(lastPageHash) !== routeKey(location.hash) && !/^#\/player\//.test(location.hash)) {
             lastSpot = null; // Coordinates from the previous page can point to an unrelated control.
@@ -1926,19 +1966,20 @@
         restoreFocus(location.hash);
         var match = /^#\/player\/([^/?]+)/.exec(location.hash);
         if (!match) {
-            lastHandledStream = null;
+            pendingDecode = null;
             lastPageHash = location.hash || '#/';
             return;
         }
-        if (match[1] === lastHandledStream) {
+        if (pendingDecode && pendingDecode.route === location.hash) {
             return;
         }
-        if (match[1] === leftStream && Date.now() - leftAt < 10000) {
+        if (session && match[1] === leftStream && Date.now() - leftAt < 10000) {
             stopWebPlayer(); // Stremio sent the page back to a player page just left: never a second playback.
             log('warn', "Stremio returned to the player page just left; ignoring it");
             return;
         }
-        lastHandledStream = match[1];
+        var decoding = { route: location.hash };
+        pendingDecode = decoding;
 
         // #/player/<stream>/<streamTransportUrl>/<metaTransportUrl>/<type>/<id>/<videoId>
         var parts = location.hash.slice('#/player/'.length).split('?')[0].split('/').map(function (part) {
@@ -1947,23 +1988,25 @@
         var type = parts[3] || '';
         var videoId = parts[5] || parts[4] || '';
 
-        var playerRoute = location.hash;
         decodeStream(match[1]).then(function (stream) {
-            if (lastHandledStream !== match[1] || location.hash !== playerRoute) {
+            if (pendingDecode !== decoding || location.hash !== decoding.route) {
                 return;
             }
             log('info', 'Decoded stream for native playback');
 
             if (!nativePlayerEnabled) {
+                releaseNextScreen();
                 log('info', 'Native player is off; leaving playback to the web player.');
                 return;
             }
             if (typeof stream.url !== 'string' || !/^https?:\/\//i.test(stream.url)) {
+                releaseNextScreen();
                 log('warn', 'Stream has no http(s) url; leaving it to the web player.');
                 return;
             }
 
             var hints = stream.behaviorHints || {};
+            pendingNext = null;
             stopWebPlayer();
             var s = startSession(stream, parts);
             // The native player shows its loading screen right away while subtitles and Stremio's info load.
@@ -2001,6 +2044,7 @@
             }
 
             Promise.all([collectSubtitles(stream, type, videoId), loadSession(s), stremioSettings(), titleCountry(type, parts[4] || '')]).then(function (results) {
+                if (s !== session) { return; }
                 var info = describeSession(results[1], s);
                 info.country = results[3] || '';
                 log('info', 'Session: "' + info.title + '" ' + info.subtitle + ', resume ' + Math.round(info.resumeMs / 1000) + ' s, next ' + (info.next || 'none') + ', country ' + (info.country || 'unknown'));
@@ -2010,6 +2054,7 @@
                 postPlay([], describeSession(null, s), {});
             });
         }).catch(function (e) {
+            if (pendingDecode === decoding) { releaseNextScreen(); }
             log('error', 'Could not decode player stream: ' + format(e));
         });
     }

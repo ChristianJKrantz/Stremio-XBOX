@@ -1,0 +1,28 @@
+# Xbox development log
+
+## Baseline · v0.2.47
+
+The signed x64 package ran on Xbox in Developer Mode. The 45 shell checks, audio selection suite and local byte verification passed. Live checks covered menu focus, series navigation, caption selection, paused seeks, cancellation and playback ending.
+
+With LIMIT=2, MBPS=5 and COLD_MS=2500 the simulated CDN refused 12 requests after adaptive backoff, down from 156. The first 32 MB at the two seek points took 10.6 and 9.1 seconds. These are local benchmark measurements.
+
+## v0.2.52
+
+The native Y menu saves interface size, seek distance, control timeout, external subtitles and playback statistics. Xbox screenshots verified full-screen layout at 60% and 125%. A paused seek moved from 0:01 to 0:16 with the 15-second option. The original settings were restored after the persistence check.
+
+The controller simulator passed 19 checks and HDMI simulation passed seven. All 51 shell checks and the audio selection suite passed. Session checks include immediate replay, stale menu requests, missing stream links, hung metadata reads and late cancellation.
+
+The cache rejected wrong ranges and recovered from an interrupted transfer. Cached data fell from 76 to 32 MiB during simulated pressure and refilled to 69 MiB. The regular benchmark verified bytes across 231 requests and fetched 32 MiB after each seek in 1.62 and 1.61 seconds.
+
+On Xbox, a 9:56 sample finished with memory at 638–640 MB for the last three and a half minutes on the settings build. Five cancellation checks covered preparation through visible playback. On the small MP4 sample, skipping the restart seek when enough data was available gave starts of 6.59 and 4.53 seconds versus 8.12 and 7.87 seconds in the preceding build. Network speed varied between runs.
+
+## Remaining work
+
+- Test longer high-bitrate playback and multi-track switching with suitable media.
+- Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
+- Check subtitle synchronization options and the behavior of late captions during track switching.
+- Continue testing connection recovery with constrained and interrupted sources.
+
+## Hardware checks
+
+Verify HDR10, Dolby Vision Profile 5, surround output, physical controller feel and sleep recovery with a compatible display, receiver and console. Keep account changes and personal playback outside automated tests.

@@ -180,8 +180,13 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
 | Menu (☰) on a poster | Options: play / resume, play from beginning (when there is saved progress), details, add to or remove from Library, mark as watched, remove from Continue Watching |
 | Left stick click | Cursor mode |
 | View | Debug log |
+| Y | Xbox settings · use ▲ ▼ to choose, ◀ ▶ to adjust and B to close |
 
 <sub>Cursor mode: stick moves, A clicks, right stick scrolls.</sub>
+
+Press **Y** while browsing to adjust interface size (60–125%), D-pad seek distance, how long playback controls stay on screen, external subtitles and playback statistics. Settings are saved on this Xbox. With statistics enabled, press ▲ during playback to see the video format, average bitrate and buffered data when available.
+
+Any connected controller can take over. Press a button on the other controller to switch.
 
 </td>
 <td valign="top">
@@ -191,7 +196,7 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
 | Button | Action |
 | --- | --- |
 | A / Menu | Play / Pause |
-| ◀ / ▶ | −10 s / +10 s (hold to go faster) |
+| ◀ / ▶ | Seek by 5, 10, 15 or 30 seconds (default 10, hold to go faster) |
 | LT / RT | Rewind / fast-forward (hold to go faster) |
 | LB / RB | Jump −10 s / +10 s |
 | Y / X | Audio & Subtitles (opens on audio / on subtitles) |
@@ -242,12 +247,16 @@ Or from a terminal, once this PC trusts the console's Device Portal certificate 
   drives the running app for testing: controller buttons, pages, what is on screen and the log. Only a Developer
   Mode (sideloaded) install answers, on port 8765, with a key it hands over through the Device Portal login.
 
-Two checks run without Visual Studio or an Xbox:
+Local checks run without an Xbox.
 
 - `node tests/shell-session.test.js` (Node 18+): the shell script's Stremio session logic.
 - `dotnet run -c Release --project tests/SeekBenchmark` (Windows, .NET SDK): the read buffer against a
   simulated debrid server, timing seeks and checking every byte. Set `MBPS` and `COLD_MS` to change the
-  server's speed and first-byte delay.
+  server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
+- Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
+- `dotnet run -c Release --project tests/AudioChoiceTests` checks track and language selection.
+- `dotnet run -c Release --project tests/GamepadInputTests` simulates held buttons, stick input and controller handoff.
+- `dotnet run -c Release --project tests/DisplayModeTests` simulates refresh-rate matching, HDR fallback and overlapping HDMI requests.
 
 </details>
 

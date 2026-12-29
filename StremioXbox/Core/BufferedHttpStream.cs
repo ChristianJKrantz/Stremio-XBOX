@@ -37,6 +37,8 @@ namespace StremioXbox.Core
 
         // MKV keeps its seek index (cues) near the end; the header is in the first chunk. Both stay cached.
         private const int PinnedTailChunks = 32; // 32 MB: the MKV index (cues) the player reads at the end.
+        private const int PressureBudget = 32;
+        private const int PressureWindow = PressureBudget - 4; // Leave space for the index and secondary reads.
         private const int MaxAttempts = 4;
 
         // A connection that delivers nothing for this long is cut and the chunk retried.
@@ -54,6 +56,8 @@ namespace StremioXbox.Core
         private readonly string _sourceUrl;
         private readonly long _chunkCount;
         private readonly long _aheadChunks;
+        private readonly long _normalAheadBytes;
+        private volatile bool _memoryPressure;
         private readonly long _behindChunks;
         private int _connections; // Read-ahead connections; AddConnections raises it up to _connectionCeiling.
         private int _connectionCeiling = MaxConnections; // Lowered when the server says too many.
@@ -96,7 +100,7 @@ namespace StremioXbox.Core
             _sourceUrl = sourceUrl;
             _url = resolvedUrl;
             Size = size;
-            AheadBytes = aheadBytes;
+            _normalAheadBytes = aheadBytes;
             _connections = connections;
             _log = log;
             _chunkCount = (size + ChunkSize - 1) / ChunkSize;
@@ -177,7 +181,34 @@ namespace StremioXbox.Core
             return added;
         }
 
-        public long AheadBytes { get; }
+        public long AheadBytes => _memoryPressure ? Math.Min(_normalAheadBytes, PressureWindow * ChunkSize) : _normalAheadBytes;
+
+        // Inclusive last chunk for both initial scheduling and multi-chunk range expansion.
+        private long ReadAheadEnd => _playheadChunk + (_memoryPressure ? Math.Min(_aheadChunks, PressureWindow - 1) : _aheadChunks);
+
+        /// <summary>Release speculative storage while the system has a lower memory budget.</summary>
+        public void SetMemoryPressure(bool constrained)
+        {
+            List<CancellationTokenSource> stale = null;
+            lock (_lock)
+            {
+                if (_disposed || constrained == _memoryPressure)
+                {
+                    return;
+                }
+
+                _memoryPressure = constrained;
+                if (constrained)
+                {
+                    _pool.Clear();
+                    stale = TakeStaleDownloadsLocked(trimming: true);
+                    EvictLocked();
+                }
+            }
+
+            CancelDownloads(stale);
+            Wake();
+        }
 
         /// <summary>Gets the chunk the read-ahead window starts at (where the player last read).</summary>
         public long PlayheadChunk => Interlocked.Read(ref _playheadChunk);
@@ -308,6 +339,8 @@ namespace StremioXbox.Core
         /// <returns>The number of bytes copied; 0 at the end of the file.</returns>
         public async Task<int> ReadAsync(long position, IBuffer destination, uint destinationOffset, int count, CancellationToken token, int view = 0)
         {
+            token.ThrowIfCancellationRequested();
+            _cts.Token.ThrowIfCancellationRequested();
             if (position >= Size || count <= 0)
             {
                 return 0;
@@ -661,15 +694,26 @@ namespace StremioXbox.Core
         // busy until they finish, so the new position's chunks queued behind them, each then waiting for
         // the server's first byte in turn. Stop them, so all connections request the new position at once.
         // Chunks a read is waiting for, the pinned header/tail and the first chunks of the new window stay.
-        private List<CancellationTokenSource> TakeStaleDownloadsLocked()
+        private List<CancellationTokenSource> TakeStaleDownloadsLocked(bool trimming = false)
         {
-            var keepTo = _playheadChunk + Math.Max(16, _connections * 3);
+            var keepTo = trimming ? ReadAheadEnd : _playheadChunk + Math.Max(16, _connections * 3);
+            // A range request can span several chunks. Cancelling a speculative sibling
+            // must not interrupt the chunk a decoder is already reading.
+            var active = new HashSet<CancellationTokenSource>();
+            foreach (var chunk in _chunks.Values)
+            {
+                if (chunk.Cancel != null && chunk.Waiters > 0)
+                {
+                    active.Add(chunk.Cancel);
+                }
+            }
+
             List<CancellationTokenSource> stale = null;
             List<Chunk> dropped = null;
             foreach (var chunk in _chunks.Values)
             {
-                var pinned = chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks;
-                if (chunk.Downloading && chunk.Cancel != null && chunk.Waiters == 0 && !pinned &&
+                var pinned = !trimming && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
+                if (chunk.Downloading && chunk.Cancel != null && !active.Contains(chunk.Cancel) && !pinned &&
                     (chunk.Index < _playheadChunk || chunk.Index > keepTo))
                 {
                     (stale = stale ?? new List<CancellationTokenSource>()).Add(chunk.Cancel);
@@ -686,7 +730,7 @@ namespace StremioXbox.Core
                     chunk.Cancel = null;
                 }
 
-                _log("info", "Seek: stopped " + dropped.Count + " download(s) for the old position");
+                _log("info", (trimming ? "Memory pressure" : "Seek") + ": stopped " + dropped.Count + " stale chunk(s)");
             }
 
             return stale;
@@ -719,7 +763,7 @@ namespace StremioXbox.Core
         // the least recently used chunks outside the window go first.
         private void EvictLocked()
         {
-            var budget = _aheadChunks + _behindChunks + PinnedTailChunks + 1 + 128;
+            var budget = _memoryPressure ? PressureBudget : _aheadChunks + _behindChunks + PinnedTailChunks + 1 + 128;
             var held = 0;
             foreach (var chunk in _chunks.Values)
             {
@@ -734,12 +778,12 @@ namespace StremioXbox.Core
                 return;
             }
 
-            var low = _playheadChunk - _behindChunks;
-            var high = _playheadChunk + _aheadChunks;
+            var low = _memoryPressure ? _playheadChunk : _playheadChunk - _behindChunks;
+            var high = ReadAheadEnd;
             var candidates = new List<Chunk>();
             foreach (var chunk in _chunks.Values)
             {
-                var pinned = chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks;
+                var pinned = !_memoryPressure && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
                 if (chunk.Data != null && chunk.Waiters == 0 && !pinned && (chunk.Index < low || chunk.Index > high))
                 {
                     candidates.Add(chunk);
@@ -754,7 +798,10 @@ namespace StremioXbox.Core
                     break;
                 }
 
-                _pool.Push(chunk.Data);
+                if (!_memoryPressure)
+                {
+                    _pool.Push(chunk.Data);
+                }
                 chunk.Data = null;
                 _chunks.Remove(chunk.Index);
                 held--;
@@ -793,7 +840,7 @@ namespace StremioXbox.Core
             // the slow one only reached the fast one's area last, so the video kept waiting on single
             // downloads and stuttered with 40 s "buffered". Each cursor gets the next missing chunk after it,
             // whichever has less in memory ahead of it first.
-            var last = Math.Min(_chunkCount - 1, _playheadChunk + (_holdReadAhead ? 2 : _aheadChunks));
+            var last = Math.Min(_chunkCount - 1, _holdReadAhead ? _playheadChunk + 2 : ReadAheadEnd);
             var near = FirstMissingLocked(_playheadChunk, last);
             var lead = _leadChunk;
             if (!_holdReadAhead && lead > _playheadChunk + 4 && lead <= last)
@@ -912,7 +959,7 @@ namespace StremioXbox.Core
                         var anchor = chunk.Index >= _frontChunk ? _frontChunk : chunk.Index >= _leadChunk ? _leadChunk : _playheadChunk;
                         var ahead = chunk.Index - anchor;
                         var most = urgentOnly || chunk.Waiters > 0 || ahead < 12 ? 1 : (int)Math.Min(MaxRunChunks, ahead / 8 + 1);
-                        var last = Math.Min(_chunkCount - 1, _playheadChunk + _aheadChunks);
+                        var last = Math.Min(_chunkCount - 1, ReadAheadEnd);
                         for (var i = chunk.Index + 1; run.Count < most && i <= last; i++)
                         {
                             if (!_chunks.TryGetValue(i, out var next))
@@ -1007,6 +1054,16 @@ namespace StremioXbox.Core
                                 if (code != 206)
                                 {
                                     throw new InvalidOperationException("HTTP " + code + " (expected 206)");
+                                }
+
+                                // Partial bytes become visible to the decoder immediately. Check the
+                                // response before publishing even the first block of a stale CDN range.
+                                var range = response.Content.Headers.ContentRange;
+                                if (range == null || !string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase) ||
+                                    range.FirstBytePosition != (ulong)start || range.LastBytePosition != (ulong)end ||
+                                    (range.Length.HasValue && range.Length.Value != (ulong)Size))
+                                {
+                                    throw new InvalidOperationException("Unexpected Content-Range for bytes " + start + "-" + end);
                                 }
 
                                 using (var input = await response.Content.ReadAsInputStreamAsync().AsTask(stall.Token))
@@ -1127,7 +1184,7 @@ namespace StremioXbox.Core
                         chunk.Downloading = false;
                         chunk.Partial = null;
                         chunk.Cancel = null;
-                        if (buffers[i] != null)
+                        if (buffers[i] != null && !_memoryPressure && !_disposed)
                         {
                             _pool.Push(buffers[i]);
                             buffers[i] = null;

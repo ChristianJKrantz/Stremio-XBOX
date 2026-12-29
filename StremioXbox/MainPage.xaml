@@ -27,6 +27,23 @@
             <Ellipse x:Name="CursorDot" Width="28" Height="28" Fill="#B3FFFFFF" Stroke="#7B5BF5" StrokeThickness="3" />
         </Canvas>
 
+        <Grid x:Name="Preferences" Background="#99000000" Visibility="Collapsed">
+            <Viewbox HorizontalAlignment="Right" StretchDirection="DownOnly" Margin="60">
+                <Border Width="660" Padding="38" CornerRadius="22" Background="#171622" BorderBrush="#464257" BorderThickness="1">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="6,0,0,30">
+                            <FontIcon Glyph="&#xE713;" FontSize="32" Foreground="#BFABFF" Margin="0,0,18,0"/>
+                            <TextBlock Text="Xbox settings" FontSize="38" Foreground="White" FontWeight="SemiBold"/>
+                        </StackPanel>
+                        <StackPanel x:Name="PreferenceRows"/>
+                        <TextBlock x:Name="PreferenceHelp" Margin="8,24,8,16" Height="84" FontSize="21"
+                                   Foreground="#D7D3E6" TextWrapping="Wrap"/>
+                        <TextBlock Margin="8,0" FontSize="20" Foreground="#C0ABFF" Text="◀  ▶   Change       A   Next option       B   Close"/>
+                    </StackPanel>
+                </Border>
+            </Viewbox>
+        </Grid>
+
         <Grid x:Name="PlayerLayer" Visibility="Collapsed" Background="Black">
             <MediaPlayerElement
                 x:Name="Player"
@@ -82,6 +99,7 @@
                 <StackPanel>
                     <TextBlock x:Name="OsdTitle" FontSize="34" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="OsdSubtitle" FontSize="20" Foreground="#CCFFFFFF" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="OsdStats" FontSize="21" Foreground="#DDCAFF" Margin="0,4,0,0" Visibility="Collapsed" TextTrimming="CharacterEllipsis"/>
                     <TextBlock x:Name="OsdInfo" FontSize="20" Foreground="#FFD54F" Margin="0,8,0,0" Visibility="Collapsed" TextTrimming="CharacterEllipsis" />
                     <Grid Margin="0,22,0,0">
                         <Grid.ColumnDefinitions>

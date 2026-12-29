@@ -1,0 +1,105 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using StremioXbox.Core;
+using Windows.Graphics.Display.Core;
+
+// Simulate the asynchronous HDMI calls without changing the test PC's display.
+namespace Windows.Graphics.Display.Core
+{
+    public enum HdmiDisplayHdrOption { None, Eotf2084, DolbyVisionLowLatency }
+
+    public class HdmiDisplayMode
+    {
+        public bool StereoEnabled { get; set; }
+        public bool IsSmpte2084Supported { get; set; } = true;
+        public bool IsDolbyVisionLowLatencySupported { get; set; }
+        public uint ResolutionWidthInRawPixels => 3840;
+        public uint ResolutionHeightInRawPixels => 2160;
+        public double RefreshRate { get; set; }
+    }
+
+    public class HdmiDisplayInformation
+    {
+        private static readonly HdmiDisplayInformation Display = new HdmiDisplayInformation();
+        public static HdmiDisplayInformation GetForCurrentView() => Display;
+        public readonly List<HdmiDisplayMode> Modes = new List<HdmiDisplayMode>();
+        public IEnumerable<HdmiDisplayMode> GetSupportedDisplayModes() => Modes;
+        public HdmiDisplayMode GetCurrentDisplayMode() => Modes[0];
+        public Func<Task<bool>> Respond = () => Task.FromResult(true);
+        public double Rate;
+        public HdmiDisplayHdrOption Hdr;
+        public int Resets;
+
+        public async Task<bool> RequestSetCurrentDisplayModeAsync(HdmiDisplayMode mode, HdmiDisplayHdrOption option)
+        {
+            if (!await Respond()) return false;
+            Rate = mode.RefreshRate;
+            Hdr = option;
+            return true;
+        }
+
+        public Task SetDefaultDisplayModeAsync()
+        {
+            Resets++;
+            Rate = Modes[0].RefreshRate;
+            Hdr = HdmiDisplayHdrOption.None;
+            return Task.CompletedTask;
+        }
+    }
+}
+
+namespace StremioXbox.Core
+{
+    internal static class FileLog
+    {
+        public static void Write(string level, string text) => Console.WriteLine(text);
+    }
+}
+
+internal static class Program
+{
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception(name);
+        Console.WriteLine("PASS " + name);
+    }
+
+    private static async Task Main()
+    {
+        var display = HdmiDisplayInformation.GetForCurrentView();
+        foreach (var rate in new[] { 59.94, 23.976, 50 })
+        {
+            display.Modes.Add(new HdmiDisplayMode { RefreshRate = rate });
+        }
+
+        var manager = new DisplayModeManager();
+        await manager.SwitchAsync(1920, 1080, 30, VideoRange.Sdr);
+        Check(display.Rate == 59.94, "30 fps avoids a 24 Hz output");
+        await manager.SwitchAsync(3840, 2160, 24, VideoRange.DolbyVision);
+        Check(display.Rate == 23.976 && display.Hdr == HdmiDisplayHdrOption.Eotf2084, "HDR fallback");
+
+        var pending = new TaskCompletionSource<bool>();
+        display.Respond = () => pending.Task;
+        var start = manager.SwitchAsync(1920, 1080, 25, VideoRange.Hdr10);
+        var stop = manager.ResetAsync();
+        Check(!stop.IsCompleted, "stop waits for the HDMI request");
+        pending.SetResult(true);
+        await Task.WhenAll(start, stop);
+        Check(display.Resets == 1 && display.Hdr == HdmiDisplayHdrOption.None, "stop restores SDR");
+
+        pending = new TaskCompletionSource<bool>();
+        start = manager.SwitchAsync(3840, 2160, 24, VideoRange.Hdr10);
+        stop = manager.ResetAsync();
+        var next = manager.SwitchAsync(1920, 1080, 25, VideoRange.Sdr);
+        pending.SetResult(true);
+        await Task.WhenAll(start, stop, next);
+        Check(display.Resets == 1 && display.Rate == 50, "latest video supersedes queued reset");
+        display.Respond = () => throw new InvalidOperationException("HDMI unavailable");
+        await manager.SwitchAsync(1920, 1080, 24, VideoRange.Hdr10);
+        Check(display.Resets == 2, "failed switch restores default");
+        display.Respond = () => Task.FromResult(true);
+        await manager.SwitchAsync(1920, 1080, 24, VideoRange.Sdr);
+        Check(display.Rate == 23.976, "later requests recover");
+    }
+}

@@ -40,7 +40,10 @@ namespace StremioXbox
         private static readonly Guid TransferFunctionKey = new Guid("5fb0fce9-be5c-4935-a811-ec838f8eed93");
 
         private readonly List<string> _log = new List<string>();
-        private readonly DisplayModeManager _displayModes = new DisplayModeManager();
+        private readonly DisplayModeManager _displayModes = new DisplayModeManager
+        {
+            MatchRefreshRate = ReadSetting("matchRefreshRate", true)
+        };
         private readonly DisplayRequest _displayRequest = new DisplayRequest();
         private WebView2 _webView;
         private MediaPlayer _mediaPlayer;

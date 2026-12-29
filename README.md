@@ -189,6 +189,8 @@ Press **Y** while browsing to adjust interface size (60–125%), D-pad seek dist
 
 Under **Motion**, choose **System** to follow the console animation setting or **Reduced** for instant scrolling without poster zoom, menu transitions or player overlay fades. This preference only affects Stremio.
 
+**Match frame rate** is on by default. The app prefers full-rate output over upscaling a 1080p60 video to 4K30. Turn matching off to prefer the current refresh rate if your TV takes a long time to switch. HDR and resolution changes can still cause a brief blank screen.
+
 With subtitles enabled, the playback controls move to the top so you can read the lower caption lines while paused or seeking.
 
 Any connected controller can take over. Press a button on the other controller to switch.

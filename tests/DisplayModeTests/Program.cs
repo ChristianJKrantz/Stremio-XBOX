@@ -14,8 +14,8 @@ namespace Windows.Graphics.Display.Core
         public bool StereoEnabled { get; set; }
         public bool IsSmpte2084Supported { get; set; } = true;
         public bool IsDolbyVisionLowLatencySupported { get; set; }
-        public uint ResolutionWidthInRawPixels => 3840;
-        public uint ResolutionHeightInRawPixels => 2160;
+        public uint ResolutionWidthInRawPixels => ResolutionHeightInRawPixels == 2160 ? 3840u : 1920u;
+        public uint ResolutionHeightInRawPixels { get; set; } = 2160;
         public double RefreshRate { get; set; }
     }
 
@@ -28,12 +28,14 @@ namespace Windows.Graphics.Display.Core
         public HdmiDisplayMode GetCurrentDisplayMode() => Modes[0];
         public Func<Task<bool>> Respond = () => Task.FromResult(true);
         public double Rate;
+        public uint Height;
         public HdmiDisplayHdrOption Hdr;
         public int Resets;
 
         public async Task<bool> RequestSetCurrentDisplayModeAsync(HdmiDisplayMode mode, HdmiDisplayHdrOption option)
         {
             if (!await Respond()) return false;
+            Height = mode.ResolutionHeightInRawPixels;
             Rate = mode.RefreshRate;
             Hdr = option;
             return true;
@@ -129,5 +131,31 @@ internal static class Program
         display.Respond = () => Task.FromResult(true);
         await manager.SwitchAsync(1920, 1080, 24, VideoRange.Sdr);
         Check(display.Rate == 23.976, "later requests recover");
+
+        display.Modes.Clear();
+        display.Modes.Add(new HdmiDisplayMode { RefreshRate = 30 });
+        display.Modes.Add(new HdmiDisplayMode { RefreshRate = 59.94, ResolutionHeightInRawPixels = 1080 });
+        await manager.SwitchAsync(1920, 1080, 60, VideoRange.Sdr);
+        Check(display.Height == 1080 && display.Rate == 59.94, "Full HD 60 fps avoids 4K at 30 Hz");
+        await manager.SwitchAsync(3840, 1080, 60, VideoRange.Sdr);
+        Check(display.Height == 2160, "Wide video preserves horizontal detail");
+        await manager.SwitchAsync(3840, 2160, 30, VideoRange.Sdr);
+        Check(display.Height == 2160 && display.Rate == 30, "4K source keeps native resolution");
+        display.Modes.Add(new HdmiDisplayMode { RefreshRate = 59.94 });
+        await manager.SwitchAsync(1920, 1080, 60, VideoRange.Hdr10);
+        Check(display.Height == 2160 && display.Rate == 59.94, "Prefer 4K when refresh is sufficient");
+        var attempts = 0;
+        display.Respond = () => Task.FromResult(++attempts > 1);
+        await manager.SwitchAsync(1920, 1080, 60, VideoRange.Hdr10);
+        Check(attempts == 2 && display.Height == 1080 && display.Rate == 59.94 &&
+            display.Hdr == HdmiDisplayHdrOption.Eotf2084, "Refused 4K60 falls back to full-rate HDR");
+        display.Respond = () => Task.FromResult(true);
+        manager.MatchResolution = true;
+        await manager.SwitchAsync(1920, 1080, 60, VideoRange.Sdr);
+        Check(display.Height == 1080, "Match resolution preference respected");
+        manager.MatchResolution = false;
+        manager.MatchRefreshRate = false;
+        await manager.SwitchAsync(1920, 1080, 60, VideoRange.Sdr);
+        Check(display.Height == 2160 && display.Rate == 30, "Refresh matching can be disabled");
     }
 }

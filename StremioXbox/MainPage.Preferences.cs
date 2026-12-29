@@ -11,7 +11,7 @@ namespace StremioXbox
     {
         private static readonly string[] PreferenceNames =
         {
-            "Interface size", "D-pad seek", "Hide controls after", "External subtitles", "Playback statistics", "Motion"
+            "Interface size", "D-pad seek", "Hide controls after", "External subtitles", "Playback statistics", "Motion", "Match frame rate"
         };
         private static readonly string[] PreferenceHints =
         {
@@ -20,7 +20,8 @@ namespace StremioXbox
             "Set how long the progress bar stays visible during playback. It stays on while paused.",
             "Load subtitles from streams and add-ons on the next video. Embedded tracks are always available.",
             "Show video format, average bitrate and available buffer with the playback controls.",
-            "Follow the system animation setting or reduce scrolling, poster zoom and overlay transitions."
+            "Follow the system animation setting or reduce scrolling, poster zoom and overlay transitions.",
+            "Match the TV refresh rate to the video. Turn off to prefer the current rate and reduce screen blanking at playback start."
         };
         private static readonly int[] SeekSteps = { 5, 10, 15, 30 };
         private static readonly int[] ControlTimes = { 2, 4, 6, 8, 10 };
@@ -49,7 +50,8 @@ namespace StremioXbox
                 case 2: return _controlsSeconds + " s";
                 case 3: return _attachSubtitles ? "On" : "Off";
                 case 4: return _showStats ? "On" : "Off";
-                default: return _reduceMotion ? "Reduced" : "System";
+                case 5: return _reduceMotion ? "Reduced" : "System";
+                default: return _displayModes.MatchRefreshRate ? "On" : "Off";
             }
         }
 
@@ -102,6 +104,10 @@ namespace StremioXbox
                         _reduceMotion = !_reduceMotion;
                         SaveSetting("reduceMotion", _reduceMotion);
                         ApplyMotion();
+                        break;
+                    case 6:
+                        _displayModes.MatchRefreshRate = !_displayModes.MatchRefreshRate;
+                        SaveSetting("matchRefreshRate", _displayModes.MatchRefreshRate);
                         break;
                 }
 

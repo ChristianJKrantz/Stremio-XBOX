@@ -64,6 +64,10 @@ Motion follows the system by default. The Reduced option persisted after restart
 
 The seek bar overlapped platform subtitles and the gradient made them hard to read. With a subtitle track selected, the controls now appear at the top and episode cards move above the lower caption area. Xbox screenshots of one-second reference cues showed the expected line at 1.9 and 2.1 seconds. Turning subtitles off restored the bottom controls. This verifies the sampled positions and layout, not frame-level timing across codecs.
 
+## v0.2.70
+
+With simulated 4K30 and 1080p60 modes, a 1080p60 source used to select 4K30. The display manager now prefers 1080p60 in that case and preserves 4K when the source needs it or a suitable rate is available. Tests include a refused 4K60 HDR request, a wide 3840×1080 source, and disabled matching. Xbox retained the Off setting after relaunch. Both Off and On completed a 29.97 fps sample at 2160p59.94. The default On setting was restored.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

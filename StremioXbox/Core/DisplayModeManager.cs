@@ -72,16 +72,16 @@ namespace StremioXbox.Core
         /// <returns>A description of the outcome, for the debug log.</returns>
         public Task<string> SwitchAsync(uint width, uint height, double frameRate, VideoRange range)
         {
-            return ApplyAsync(height, frameRate, range);
+            return ApplyAsync(width, height, frameRate, range);
         }
 
         /// <summary>Returns the display to the console's default mode.</summary>
         public Task ResetAsync()
         {
-            return ApplyAsync(0, 0, null);
+            return ApplyAsync(0, 0, 0, null);
         }
 
-        private async Task<string> ApplyAsync(uint height, double frameRate, VideoRange? range)
+        private async Task<string> ApplyAsync(uint width, uint height, double frameRate, VideoRange? range)
         {
             var request = Interlocked.Increment(ref _request);
             await _gate.WaitAsync();
@@ -107,7 +107,7 @@ namespace StremioXbox.Core
                         return "No HDMI display information; mode not changed";
                     }
 
-                    var result = await TrySwitchAsync(hdmi, request, height, frameRate, range.Value);
+                    var result = await TrySwitchAsync(hdmi, request, width, height, frameRate, range.Value);
                     if (result.Applied)
                     {
                         _modeChanged = true;
@@ -137,7 +137,7 @@ namespace StremioXbox.Core
         }
 
         private async Task<(bool Applied, string Message)> TrySwitchAsync(
-            HdmiDisplayInformation hdmi, int request, uint height, double frameRate, VideoRange range)
+            HdmiDisplayInformation hdmi, int request, uint width, uint height, double frameRate, VideoRange range)
         {
             var modes = hdmi.GetSupportedDisplayModes().Where(m => !m.StereoEnabled).ToList();
             var option = PickHdrOption(modes, range);
@@ -150,17 +150,22 @@ namespace StremioXbox.Core
             var maxHeight = candidates.Max(m => m.ResolutionHeightInRawPixels);
             var targetHeight = MatchResolution && height > 0 ? height : maxHeight;
             var atOrAbove = candidates
-                .Where(m => m.ResolutionHeightInRawPixels >= targetHeight)
+                .Where(m => m.ResolutionHeightInRawPixels >= targetHeight && m.ResolutionWidthInRawPixels >= width)
                 .Select(m => m.ResolutionHeightInRawPixels)
                 .DefaultIfEmpty(maxHeight)
                 .Min();
-            var sameResolution = candidates.Where(m => m.ResolutionHeightInRawPixels == atOrAbove).ToList();
             var currentRefresh = hdmi.GetCurrentDisplayMode()?.RefreshRate ?? 60;
-            var rates = string.Join(", ", sameResolution.Select(m => m.RefreshRate.ToString("0.###")).Distinct());
-
-            IEnumerable<HdmiDisplayMode> ordered = MatchRefreshRate && frameRate > 1
-                ? sameResolution.OrderBy(m => RefreshPenalty(m.RefreshRate, frameRate, currentRefresh))
-                : sameResolution.OrderBy(m => Math.Abs(m.RefreshRate - currentRefresh));
+            var matchRate = MatchRefreshRate && frameRate > 1;
+            // A 1080p60 title should not lose half its frames merely to upscale to
+            // 2160p30. Keep native detail, then prefer the highest usable mode.
+            var minimumHeight = height > 0 ? Math.Min(height, atOrAbove) : atOrAbove;
+            var ordered = candidates
+                .Where(m => m.ResolutionHeightInRawPixels == atOrAbove ||
+                    (m.ResolutionHeightInRawPixels < atOrAbove && m.ResolutionHeightInRawPixels >= minimumHeight &&
+                     m.ResolutionWidthInRawPixels >= width))
+                .OrderBy(m => matchRate && m.RefreshRate < frameRate * (1 - RateTolerance))
+                .ThenByDescending(m => m.ResolutionHeightInRawPixels)
+                .ThenBy(m => matchRate ? RefreshPenalty(m.RefreshRate, frameRate, currentRefresh) : Math.Abs(m.RefreshRate - currentRefresh));
 
             var refused = new List<string>();
             foreach (var mode in ordered)
@@ -172,10 +177,12 @@ namespace StremioXbox.Core
 
                 if (await hdmi.RequestSetCurrentDisplayModeAsync(mode, option))
                 {
-                    var matched = MatchRefreshRate && frameRate > 1 && RefreshPenalty(mode.RefreshRate, frameRate, currentRefresh) < 100;
+                    var rates = string.Join(", ", candidates.Where(m => m.ResolutionHeightInRawPixels == mode.ResolutionHeightInRawPixels)
+                        .Select(m => m.RefreshRate.ToString("0.###")).Distinct());
+                    var matched = matchRate && RefreshPenalty(mode.RefreshRate, frameRate, currentRefresh) < 100;
                     var message = string.Format("Display mode set: {0} {1} for {2:0.###} fps ({3}; {4}p offers {5} Hz{6})",
                         Describe(mode), option, frameRate, matched ? "matches the video" : "previous rate " + currentRefresh.ToString("0.###") + " Hz",
-                        atOrAbove, rates, refused.Count > 0 ? "; refused " + string.Join(", ", refused) : string.Empty);
+                        mode.ResolutionHeightInRawPixels, rates, refused.Count > 0 ? "; refused " + string.Join(", ", refused) : string.Empty);
                     return (true, message);
                 }
 
@@ -242,13 +249,15 @@ namespace StremioXbox.Core
         // 0.2.3 and earlier allowed only 0.05 Hz, so on a TV offering 23.976/59.94 Hz a 30 fps file matched
         // nothing and fell back to the rate nearest 30, 23.976 Hz, which drops every fifth frame (skipping).
         // If no multiple exists, stay near the current rate unless it would drop frames.
+        private const double RateTolerance = 0.0015;
+
         private static double RefreshPenalty(double refreshRate, double frameRate, double currentRefresh)
         {
             for (var multiple = 1; multiple <= 5; multiple++)
             {
                 var target = frameRate * multiple;
                 var difference = Math.Abs(refreshRate - target);
-                if (difference <= target * 0.0015)
+                if (difference <= target * RateTolerance)
                 {
                     return (difference * 100) + ((multiple - 1) * 0.5);
                 }

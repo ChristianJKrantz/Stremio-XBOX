@@ -106,9 +106,10 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <!-- Seek bar: track, played part and a knob that grows while seeking. -->
+                        <!-- Seek bar with buffered and played portions. -->
                         <Grid x:Name="OsdTrack" Height="26" VerticalAlignment="Center">
                             <Border Height="4" CornerRadius="2" Background="#4DFFFFFF" VerticalAlignment="Center" />
+                            <Border x:Name="OsdBuffer" Width="0" Height="4" CornerRadius="2" Background="#85FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" />
                             <Border x:Name="OsdFill" Width="0" Height="4" CornerRadius="2" Background="#7B5BF5" HorizontalAlignment="Left" VerticalAlignment="Center" />
                             <Ellipse x:Name="OsdKnob" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" VerticalAlignment="Center">
                                 <Ellipse.RenderTransform>
@@ -116,17 +117,45 @@
                                 </Ellipse.RenderTransform>
                             </Ellipse>
                         </Grid>
-                        <TextBlock x:Name="OsdRemaining" Grid.Column="1" FontSize="20" Foreground="White" Margin="24,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="OsdRemaining" Grid.Column="1" FontSize="23" Foreground="White" Margin="24,0,0,0" VerticalAlignment="Center" />
                     </Grid>
                     <Grid Margin="0,10,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="OsdTime" FontSize="18" Foreground="#E6FFFFFF" />
-                        <TextBlock x:Name="OsdHints" Grid.Column="1" FontSize="16" Foreground="#8CFFFFFF" HorizontalAlignment="Right"
-                                   Margin="24,0,0,0" TextTrimming="CharacterEllipsis"
-                                   Text="A Play/Pause   ◀ ▶ Seek   LT RT Rewind / Forward   LB RB 10 s   Y X Audio &amp; Subtitles   B Back" />
+                        <TextBlock x:Name="OsdTime" FontSize="22" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" />
+                        <Viewbox Grid.Column="1" HorizontalAlignment="Right" Margin="24,0,0,0" StretchDirection="DownOnly">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <StackPanel.Resources>
+                                    <Style TargetType="TextBlock" x:Key="PadHint">
+                                        <Setter Property="FontSize" Value="21"/>
+                                        <Setter Property="Foreground" Value="#F5FFFFFF"/>
+                                        <Setter Property="VerticalAlignment" Value="Center"/>
+                                        <Setter Property="Margin" Value="0,0,16,0"/>
+                                    </Style>
+                                </StackPanel.Resources>
+                                <Border Width="30" Height="30" CornerRadius="15" Background="#95DB72">
+                                    <TextBlock Text="A" FontWeight="Bold" FontSize="20" Foreground="#101014" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Style="{StaticResource PadHint}" Text="Play" x:Name="OsdAction"/>
+                                <TextBlock x:Name="OsdSeekHint" Style="{StaticResource PadHint}" Text="Seek"/>
+                                <TextBlock Style="{StaticResource PadHint}" Text="LB / RB  10 s"/>
+                                <TextBlock Style="{StaticResource PadHint}" Text="LT / RT  30 s"/>
+                                <Border Width="30" Height="30" CornerRadius="15" Background="#FFDA68">
+                                    <TextBlock Text="Y" FontWeight="Bold" FontSize="20" Foreground="#101014" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Style="{StaticResource PadHint}" Text="Audio"/>
+                                <Border Width="30" Height="30" CornerRadius="15" Background="#80C8FF">
+                                    <TextBlock Text="X" FontWeight="Bold" FontSize="20" Foreground="#101014" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Style="{StaticResource PadHint}" Text="Subtitles"/>
+                                <Border Width="30" Height="30" CornerRadius="15" Background="#FF8988">
+                                    <TextBlock Text="B" FontWeight="Bold" FontSize="20" Foreground="#101014" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Style="{StaticResource PadHint}" Text="Back" Margin="0"/>
+                            </StackPanel>
+                        </Viewbox>
                     </Grid>
                 </StackPanel>
             </Grid>

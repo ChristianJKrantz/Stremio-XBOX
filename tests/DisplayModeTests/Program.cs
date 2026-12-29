@@ -65,8 +65,36 @@ internal static class Program
         Console.WriteLine("PASS " + name);
     }
 
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
+        var header = new byte[]
+        {
+            0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xFF,
+            0x16, 0x54, 0xAE, 0x6B, 0x92,
+            0xAE, 0x83, 0x83, 0x81, 2,
+            0xAE, 0x8B, 0x83, 0x81, 1, 0x23, 0xE3, 0x83, 0x84, 0x02, 0x7C, 0x6B, 0x2D
+        };
+        Check(Math.Abs(MatroskaTiming.Resolve(11.988, header, header.Length) - 23.976) < 0.001, "HEVC half-rate with audio first");
+        Check(MatroskaTiming.Resolve(23.976, header, header.Length) == 23.976, "Correct rate unchanged");
+        Check(MatroskaTiming.Resolve(12.5, header, header.Length) == 12.5, "Unrelated low rate unchanged");
+        for (int i = 0; i < header.Length; i++)
+        {
+            if (MatroskaTiming.Resolve(11.988, header, i) != 11.988) throw new Exception("Truncated header " + i);
+        }
+
+        header[21] = 0xFF;
+        Check(MatroskaTiming.Resolve(11.988, header, header.Length) == 11.988, "Invalid track size ignored");
+        if (args.Length == 1)
+        {
+            using (var file = System.IO.File.OpenRead(args[0]))
+            using (var reader = new System.IO.BinaryReader(file))
+            {
+                var prefix = reader.ReadBytes(65536);
+                var rate = MatroskaTiming.Resolve(11.988, prefix, prefix.Length);
+                Check(Math.Abs(rate - 23.976) < 0.001, "23.976 fps MKV fixture");
+            }
+        }
+
         var display = HdmiDisplayInformation.GetForCurrentView();
         foreach (var rate in new[] { 59.94, 23.976, 50 })
         {

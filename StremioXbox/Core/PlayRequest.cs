@@ -118,7 +118,9 @@ namespace StremioXbox.Core
                     return string.Empty;
                 }
 
-                return string.IsNullOrEmpty(Subtitle) ? (Name ?? string.Empty).Replace("\n", " ").Trim() : Subtitle;
+                var detail = string.IsNullOrWhiteSpace(Subtitle) ? Name : Subtitle;
+                detail = (detail ?? string.Empty).Replace("\r", "").Replace("\n", " ").Trim();
+                return string.Equals(Title.Trim(), detail, System.StringComparison.OrdinalIgnoreCase) ? string.Empty : detail;
             }
         }
 
@@ -126,7 +128,9 @@ namespace StremioXbox.Core
         public override string ToString()
         {
             var label = string.IsNullOrEmpty(FileName) ? Description : FileName;
-            return (Name + " | " + label).Replace("\n", " ");
+            var text = string.IsNullOrWhiteSpace(label) ? Name :
+                string.IsNullOrWhiteSpace(Name) ? label : Name + " | " + label;
+            return (text ?? string.Empty).Replace("\r", "").Replace("\n", " ").Trim();
         }
     }
 

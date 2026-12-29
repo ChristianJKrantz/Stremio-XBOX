@@ -52,6 +52,7 @@ namespace StremioXbox
         private long _fileSize; // From the probe; 0 until known.
         private bool _bitrateLogged;
         private Stopwatch _paceClock;
+        private bool _paceInterrupted;
         private TimeSpan _lastPosition;
         private double _lastDownload;
         private int _paceTicks;
@@ -276,8 +277,17 @@ namespace StremioXbox
                     return "{\"error\":\"needs a playing video and ?to=<seconds>\"}";
                 }
 
+                if (!session.CanSeek || double.IsNaN(seconds) || double.IsInfinity(seconds) ||
+                    seconds >= TimeSpan.MaxValue.TotalSeconds)
+                {
+                    return "{\"error\":\"invalid seek or stream cannot seek\"}";
+                }
+
+                var duration = session.NaturalDuration.TotalSeconds;
+                seconds = Math.Max(0, duration > 0 ? Math.Min(duration, seconds) : seconds);
                 Log("info", "Remote: seek to " + FormatTime(TimeSpan.FromSeconds(seconds)));
-                var ok = await SeekAndWaitAsync(session, TimeSpan.FromSeconds(Math.Max(0, seconds)), true);
+                var ok = await SeekAndWaitAsync(session, TimeSpan.FromSeconds(seconds), true);
+                if (_mediaPlayer?.PlaybackSession != session) return "{\"seeked\":false}";
                 return "{\"seeked\":" + (ok ? "true" : "false") + ",\"position\":" + RemoteControl.Json(FormatTime(session.Position)) + "}";
             }
 
@@ -1451,6 +1461,11 @@ namespace StremioXbox
                     _mediaPlayer.Pause();
                 }
 
+                if (sender.PlaybackState == MediaPlaybackState.Paused)
+                {
+                    _paceInterrupted = true;
+                }
+
                 UpdateDisplayRequest(sender.PlaybackState);
                 UpdateLoading();
                 ReportProgress(force: true);
@@ -2324,6 +2339,7 @@ namespace StremioXbox
             session.SeekCompleted += handler;
             try
             {
+                _paceInterrupted = true;
                 _cache?.SeekStarted(stopOldDownloads);
                 session.Position = target;
                 return await Task.WhenAny(done.Task, Task.Delay(10000), abort.Task) == done.Task;
@@ -2409,8 +2425,8 @@ namespace StremioXbox
             var ratio = 0.0;
             while (player == _mediaPlayer && !_inBackground && watch.Elapsed < TimeSpan.FromSeconds(15))
             {
-                var buffered = cache.BufferedAheadBytes;
-                if (buffered >= most || cache.CachedToEnd)
+                var buffered = cache.BufferedBytes(out var toEnd);
+                if (buffered >= most || toEnd)
                 {
                     break;
                 }
@@ -2752,7 +2768,7 @@ namespace StremioXbox
             }
         }
 
-        private static string DescribeMedia(MediaPlayer player, out uint width, out uint height, out double frameRate, out uint? transferFunction, out string subtype)
+        private string DescribeMedia(MediaPlayer player, out uint width, out uint height, out double frameRate, out uint? transferFunction, out string subtype)
         {
             subtype = string.Empty;
             width = player.PlaybackSession.NaturalVideoWidth;
@@ -2770,6 +2786,11 @@ namespace StremioXbox
                     if (props.FrameRate.Denominator != 0)
                     {
                         frameRate = (double)props.FrameRate.Numerator / props.FrameRate.Denominator;
+                    }
+
+                    if (subtype.Equals("HEVC", StringComparison.OrdinalIgnoreCase) && item.VideoTracks.Count == 1)
+                    {
+                        frameRate = _cache?.ResolveFrameRate(frameRate) ?? frameRate;
                     }
 
                     if (props.Properties.TryGetValue(TransferFunctionKey, out var value) && value != null)
@@ -2834,14 +2855,14 @@ namespace StremioXbox
         // (70-100 Mbps) drains the buffer. When the download stays under 1.3x the file's average bitrate and the
         // read-ahead window isn't full, add 2 connections (up to HttpChunkCache.MaxConnections), judged again a
         // check later; stop adding when the last ones didn't make it faster (a server limit).
-        private void AdaptConnections(HttpChunkCache cache, double mbps, long ahead, double duration)
+        private void AdaptConnections(HttpChunkCache cache, double mbps, long ahead, double duration, bool toEnd)
         {
             if (_fileSize <= 0 || duration <= 0 || _starting)
             {
                 return;
             }
 
-            if (cache.CachedToEnd || ahead >= cache.AheadBytes * 0.9)
+            if (toEnd || ahead >= cache.AheadBytes * 0.9)
             {
                 _slowChecks = 0; // Window full: the download waits for playback, so its rate says nothing.
                 return;
@@ -2906,6 +2927,8 @@ namespace StremioXbox
                 if (_paceClock == null)
                 {
                     _paceClock = Stopwatch.StartNew();
+                    _paceInterrupted = state == MediaPlaybackState.Paused;
+                    _lastCacheBytes = _cache?.DownloadedBytes ?? 0;
                     _lastPosition = position;
                     _lastDownload = download;
                     return;
@@ -2914,6 +2937,9 @@ namespace StremioXbox
                 var wall = _paceClock.Elapsed.TotalSeconds;
                 _paceClock.Restart();
                 var media = (position - _lastPosition).TotalSeconds;
+                // A pause or seek changes position independently of playback speed.
+                var interrupted = _paceInterrupted || state == MediaPlaybackState.Paused || _scrubTarget.HasValue;
+                _paceInterrupted = state == MediaPlaybackState.Paused;
                 var rate = "n/a";
                 var cache = _cache;
                 if (cache != null)
@@ -2921,12 +2947,12 @@ namespace StremioXbox
                     var bytes = cache.DownloadedBytes;
                     var bytesPerSecond = (bytes - _lastCacheBytes) / wall;
                     _lastCacheBytes = bytes;
-                    var ahead = cache.BufferedAheadBytes;
-                    var aheadSeconds = _fileSize > 0 && session.NaturalDuration.TotalSeconds > 0 ? ahead / (_fileSize / session.NaturalDuration.TotalSeconds) : 0;
+                    var ahead = cache.BufferedBytes(out var toEnd);
+                    var aheadSeconds = HttpChunkCache.BufferedSeconds(ahead, cache.Size, position.TotalSeconds, session.NaturalDuration.TotalSeconds, toEnd);
                     rate = string.Format("{0:0} Mbps, buffer {1} MB ({2:0} s), waited reads {3}", bytesPerSecond * 8 / 1000000, ahead >> 20, aheadSeconds, cache.WaitedReads);
-                    if (_paceTicks > 1) // The first interval counts the whole startup download.
+                    if (!interrupted && !_inBackground && _paceTicks > 1)
                     {
-                        AdaptConnections(cache, bytesPerSecond * 8 / 1000000, ahead, session.NaturalDuration.TotalSeconds);
+                        AdaptConnections(cache, bytesPerSecond * 8 / 1000000, ahead, session.NaturalDuration.TotalSeconds, toEnd);
                     }
                 }
                 else if (_fileSize > 0 && download >= 0 && _lastDownload >= 0 && wall > 0)
@@ -2935,10 +2961,10 @@ namespace StremioXbox
                     rate = (bytesPerSecond / 1048576).ToString("0.0") + " MB/s (" + (bytesPerSecond * 8 / 1000000).ToString("0") + " Mbps)";
                 }
 
-                var stalled = state == MediaPlaybackState.Playing && media < wall * 0.9;
+                var stalled = !interrupted && state == MediaPlaybackState.Playing && media < wall * 0.9;
                 Log(stalled ? "warn" : "info", string.Format(
-                    "Pace{0}: {1:hh\\:mm\\:ss} +{2:0.0}s media / {3:0.0}s wall, download {4} ({5:P1}), {6}",
-                    stalled ? " STALL" : string.Empty, position, media, wall, rate, download, state));
+                    "Pace{0}: {1:hh\\:mm\\:ss} {2:+0.0;-0.0;0.0}s media / {3:0.0}s wall, download {4} ({5:P1}), {6}",
+                    stalled ? " STALL" : interrupted ? " (pause or seek)" : string.Empty, position, media, wall, rate, download, state));
                 if (cache != null)
                 {
                     Log("info", cache.TakeViewSummary());
@@ -3536,8 +3562,27 @@ namespace StremioXbox
                 return;
             }
 
-            _cache?.SeekStarted(true);
-            session.Position = target.Value;
+            try
+            {
+                if (!session.CanSeek)
+                {
+                    _osdMessage = "This stream can't seek";
+                    ShowOsd();
+                    return;
+                }
+
+                _paceInterrupted = true;
+                _cache?.SeekStarted(true);
+                session.Position = target.Value;
+            }
+            catch (Exception ex)
+            {
+                Log("warn", "Seek failed: " + ex.GetType().Name);
+                _osdMessage = "Couldn't seek. Try again.";
+                ShowOsd();
+                return;
+            }
+
             _lastProgressTick = unchecked(Environment.TickCount - 10000);
             _reportedPaused = null; // Save the new position even when seeking while paused.
             Log("info", "Seek to " + FormatTime(target.Value));
@@ -3549,7 +3594,7 @@ namespace StremioXbox
 
         private static string FormatTime(TimeSpan time)
         {
-            return time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
+            return time.TotalHours >= 1 ? (long)time.TotalHours + time.ToString(@"\:mm\:ss") : time.ToString(@"m\:ss");
         }
 
         // ---- Audio & Subtitles panel ------------------------------------------------------------------
@@ -4479,8 +4524,15 @@ namespace StremioXbox
 
             var duration = session.NaturalDuration;
             var position = session.Position;
+            OsdAction.Text = SkipIntro.Visibility == Visibility.Visible ? "Skip intro"
+                : UpNext.Visibility == Visibility.Visible ? "Next episode"
+                : paused || _scrubTarget.HasValue ? "Play" : "Pause";
+            OsdSeekHint.Text = "◀  ▶  " + _seekStep + " s";
             OsdTitle.Text = _current?.DisplayTitle ?? string.Empty;
             OsdSubtitle.Text = _current?.DisplaySubtitle ?? string.Empty;
+            var toEnd = false;
+            var ahead = _cache?.BufferedBytes(out toEnd) ?? 0;
+            var aheadSeconds = HttpChunkCache.BufferedSeconds(ahead, _fileSize, position.TotalSeconds, duration.TotalSeconds, toEnd);
             OsdStats.Visibility = _showStats ? Visibility.Visible : Visibility.Collapsed;
             if (_showStats)
             {
@@ -4510,6 +4562,9 @@ namespace StremioXbox
             var fraction = duration.TotalSeconds > 0 ? Math.Max(0, Math.Min(1, position.TotalSeconds / duration.TotalSeconds)) : 0;
             var width = OsdTrack.ActualWidth;
             var knob = _scrubTarget.HasValue ? 26 : 16;
+            // Hide the estimate until a pending seek is applied to the cache.
+            OsdBuffer.Width = !_scrubTarget.HasValue && duration > TimeSpan.Zero && aheadSeconds > 0
+                ? width * Math.Min(1, fraction + aheadSeconds / duration.TotalSeconds) : 0;
             OsdFill.Width = width * fraction;
             OsdKnob.Width = knob;
             OsdKnob.Height = knob;

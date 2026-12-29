@@ -226,31 +226,48 @@ namespace StremioXbox.Core
         /// <summary>Gets how many player reads had to wait for the network (each one is a potential stall).</summary>
         public long WaitedReads => Interlocked.Read(ref _waitedReads);
 
-        /// <summary>Gets the bytes already in memory, contiguous from the playhead.</summary>
-        public long BufferedAheadBytes
+        // Sample the position and the contiguous bytes under one lock. A concurrent
+        // seek must never combine the previous position with the new window.
+        internal long BufferedBytes(out bool toEnd)
         {
-            get
+            lock (_lock)
             {
-                lock (_lock)
+                long bytes = 0;
+                var i = _playheadChunk;
+                for (; i < _chunkCount; i++)
                 {
-                    long bytes = 0;
-                    for (var i = _playheadChunk; i < _chunkCount; i++)
+                    if (!_chunks.TryGetValue(i, out var chunk) || chunk.Data == null)
                     {
-                        if (!_chunks.TryGetValue(i, out var chunk) || chunk.Data == null)
-                        {
-                            break;
-                        }
-
-                        bytes += chunk.Length;
+                        break;
                     }
 
-                    return bytes;
+                    bytes += chunk.Length;
                 }
+
+                toEnd = bytes > 0 && i == _chunkCount;
+                return bytes;
             }
         }
 
-        /// <summary>Gets whether everything from the playhead to the end of the file is in memory.</summary>
-        public bool CachedToEnd => Interlocked.Read(ref _playheadChunk) * ChunkSize + BufferedAheadBytes >= Size;
+        public long BufferedAheadBytes => BufferedBytes(out _);
+
+        public bool CachedToEnd
+        {
+            get
+            {
+                BufferedBytes(out var toEnd);
+                return toEnd;
+            }
+        }
+
+        // Approximate time from the average bitrate. Never show more than the
+        // remaining playback time, even when the entire file fits in one chunk.
+        internal static double BufferedSeconds(long bytes, long size, double position, double duration, bool toEnd)
+        {
+            if (duration <= 0 || size <= 0 || bytes <= 0) return 0;
+            var remaining = Math.Max(0, duration - Math.Max(0, position));
+            return toEnd ? remaining : Math.Min(remaining, duration * bytes / size);
+        }
 
         /// <summary>Gets the number of chunks held in memory.</summary>
         public int ChunksInMemory
@@ -824,6 +841,17 @@ namespace StremioXbox.Core
                 chunk.Data = null;
                 _chunks.Remove(chunk.Index);
                 held--;
+            }
+        }
+
+        internal double ResolveFrameRate(double reported)
+        {
+            lock (_lock)
+            {
+                if (!_chunks.TryGetValue(0, out var first)) return reported;
+                return first.Data != null
+                    ? MatroskaTiming.Resolve(reported, first.Data, first.Length)
+                    : MatroskaTiming.Resolve(reported, first.Partial, first.Received);
             }
         }
 

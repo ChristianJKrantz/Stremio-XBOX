@@ -261,6 +261,7 @@ Local checks run without an Xbox.
 - `dotnet run -c Release --project tests/AudioChoiceTests` checks track and language selection.
 - `dotnet run -c Release --project tests/GamepadInputTests` simulates held buttons, stick input and controller handoff.
 - `dotnet run -c Release --project tests/DisplayModeTests` simulates refresh-rate matching, HDR fallback and overlapping HDMI requests.
+  It also checks Matroska frame timing. Append `-- path/to/fixture.mkv` to verify the header of a 23.976 fps MKV with a default video frame duration.
 
 </details>
 

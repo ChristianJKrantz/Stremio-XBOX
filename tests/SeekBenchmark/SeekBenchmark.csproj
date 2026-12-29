@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.2428" />
     <Compile Include="Program.cs" />
     <Compile Include="..\..\StremioXbox\Core\BufferedHttpStream.cs" Link="BufferedHttpStream.cs" />
+    <Compile Include="..\..\StremioXbox\Core\MatroskaTiming.cs" Link="MatroskaTiming.cs" />
     <Compile Include="..\..\StremioXbox\Core\SubtitleDownload.cs" Link="SubtitleDownload.cs" />
   </ItemGroup>
 </Project>

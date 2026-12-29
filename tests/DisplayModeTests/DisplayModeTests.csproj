@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\StremioXbox\Core\DisplayModeManager.cs" Link="DisplayModeManager.cs" />
+    <Compile Include="..\..\StremioXbox\Core\MatroskaTiming.cs" Link="MatroskaTiming.cs" />
   </ItemGroup>
 </Project>

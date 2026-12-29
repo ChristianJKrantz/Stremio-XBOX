@@ -293,6 +293,13 @@ internal static class Program
     // Run with --recovery to exercise invalid and interrupted responses independently of timing runs.
     private static async Task VerifyRecovery(string url)
     {
+        if (HttpChunkCache.BufferedSeconds(100, 100, 4, 5, true) != 1 ||
+            HttpChunkCache.BufferedSeconds(90, 100, 4, 5, false) != 1 ||
+            HttpChunkCache.BufferedSeconds(25, 100, 2, 8, false) != 2 ||
+            HttpChunkCache.BufferedSeconds(10, 100, 9, 8, true) != 0 ||
+            HttpChunkCache.BufferedSeconds(1, 0, 0, 0, false) != 0)
+            throw new Exception("Buffered duration outside playback bounds");
+
         var faultyUrl = new Uri(url + "?faults");
         using (var cache = new HttpChunkCache(url, faultyUrl, FileSize, 1, 2L << 20, (level, text) => { }))
         {

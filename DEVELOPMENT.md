@@ -42,6 +42,14 @@ Recent reads are tracked once per chunk. The reduced memory window follows the l
 
 These throughput measurements use generated data on a Windows loopback server. They do not measure Xbox decoding or a remote provider.
 
+## v0.2.65
+
+Xbox reported 11.988 fps for a 23.976 fps HEVC Main 10 MKV. For a single HEVC video track, the player now checks the cached Matroska DefaultDuration before correcting this specific mismatch. It reads at most the first 64 KiB and keeps the reported value if the header is absent, incomplete or inconclusive. Tests cover audio-first metadata, truncation, an unrelated low frame rate and a malformed entry.
+
+An isolated Xbox build played a locally generated 12-second 3840×2160 SDR clip at 104 Mbps with silent AC-3 5.1. The test supplied file ranges from local storage through the cache. The player and HDMI mode both reported 23.976 after correction. All eight paused seeks landed at the requested second. Another run completed 24 backward seeks and finished normally. Memory samples over three minutes ranged from 1,384 to 1,495 MB. Local file playback does not verify network throughput or audible channel mapping.
+
+The public build shows the buffered portion on the timeline and labels the face buttons. A console screenshot confirmed the title was shown once and all controls fit. The player reported three seconds buffered at 0:02 of a five-second sample, then one second near 0:04. Pause and seek intervals are excluded from stall warnings and connection tuning. A malformed seek was rejected before a valid seek succeeded.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

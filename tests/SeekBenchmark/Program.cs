@@ -30,6 +30,10 @@ internal static class Program
     private static byte At(long p) => (byte)((p * 31) ^ (p >> 8) ^ (p >> 16) ^ (p >> 24) ^ (p >> 32) ^ (p >> 40));
 
     private static int _faults;
+    private static long _pauseStart = -1;
+    private static int _earlyRetries;
+    private static readonly Stopwatch TraceClock = Stopwatch.StartNew();
+    private static readonly bool TraceRanges = Environment.GetEnvironmentVariable("TRACE_RANGES") == "1";
     private static readonly int[] Stalled = new int[17], Closed = new int[17];
 
     private static async Task Main(string[] args)
@@ -41,6 +45,21 @@ internal static class Program
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--throttle") >= 0)
+        {
+            using (var limited = new HttpChunkCache(url, new Uri(url + "?throttle"), FileSize, 3, 32L << 20, (level, text) => { }))
+            {
+                var read = ReadRange(limited, 0, 16 << 20, "after 429");
+                if (await Task.WhenAny(read, Task.Delay(15000)) != read) throw new Exception("Reader stalled after backoff");
+                await read;
+                if (_pauseStart < 0 || _earlyRetries != 0 || limited.Connections != 1 || limited.AddConnections(3) != 0)
+                    throw new Exception("Retry-After or the reduced connection ceiling was ignored");
+                limited.SeekStarted(true);
+                await ReadRange(limited, 600L << 20, 4 << 20, "seek after 429");
+                Console.WriteLine("PASS shared backoff, reduced connection ceiling and seek after throttling");
+            }
+            return;
+        }
         if (Array.IndexOf(args, "--cancel") >= 0)
         {
             await VerifyShutdown(url);
@@ -94,6 +113,7 @@ internal static class Program
         foreach (var target in new[] { 1200L << 20, 1700L << 20 })
         {
             cache.SeekStarted();
+            if (TraceRanges) Console.WriteLine("{0} ms seek {1} MiB", TraceClock.ElapsedMilliseconds, target >> 20);
             var first = Stopwatch.StartNew();
             var buffer = new Windows.Storage.Streams.Buffer(65536);
             var got = await cache.ReadAsync(target, buffer, 0, 65536, CancellationToken.None, 1);
@@ -244,8 +264,8 @@ internal static class Program
                     Console.WriteLine("{0} MiB verified, cached {1} MiB, slow reads {2}", i + 1, cache.ChunksInMemory, slow);
             }
 
-            Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}",
-                seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused);
+            Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}, read-ahead workers {7}",
+                seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused, cache.Connections);
         }
     }
 
@@ -549,6 +569,21 @@ internal static class Program
                     }
 
                     Interlocked.Increment(ref _requests);
+                    if (requestLine.Contains("?throttle"))
+                    {
+                        var now = TraceClock.ElapsedMilliseconds;
+                        Interlocked.CompareExchange(ref _pauseStart, now, -1);
+                        var elapsed = now - Interlocked.Read(ref _pauseStart);
+                        if (elapsed < 1950)
+                        {
+                            // Allow the initial wave that was already in flight.
+                            if (elapsed > 250) Interlocked.Increment(ref _earlyRetries);
+                            var busy = Encoding.ASCII.GetBytes("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n");
+                            await stream.WriteAsync(busy, 0, busy.Length);
+                            continue;
+                        }
+                    }
+                    if (TraceRanges) Console.WriteLine("{0} ms range {1}-{2} MiB", TraceClock.ElapsedMilliseconds, from >> 20, to >> 20);
                     if (Limit > 0 && Interlocked.Increment(ref _active) > Limit)
                     {
                         // Like TorBox's CDN past 20 connections per server: refuse with 429.

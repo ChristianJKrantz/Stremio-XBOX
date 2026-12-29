@@ -64,6 +64,8 @@ namespace StremioXbox.Core
         private int _retiring; // Read-ahead workers to stop (the server said too many connections).
         private DateTime _throttledUntil = DateTime.MinValue;
         private DateTime _lastThrottleCut = DateTime.MinValue;
+        private DateTime _lastRangeCancellation = DateTime.MinValue;
+        private bool _singleConnection;
         private readonly Action<string, string> _log;
         private Uri _url;
         private DateTime _resolvedAt = DateTime.UtcNow;
@@ -774,6 +776,7 @@ namespace StremioXbox.Core
 
             if (dropped != null)
             {
+                _lastRangeCancellation = DateTime.UtcNow;
                 // Out of the map now, so a later read starts a fresh download instead of waiting on this one.
                 foreach (var chunk in dropped)
                 {
@@ -1005,8 +1008,19 @@ namespace StremioXbox.Core
                     return; // One connection fewer.
                 }
 
-                var wait = _throttledUntil - DateTime.UtcNow;
-                if (wait > TimeSpan.Zero)
+                TimeSpan wait;
+                lock (_lock)
+                {
+                    var now = DateTime.UtcNow;
+                    wait = _throttledUntil - now;
+                    // Let cancelled sockets drain before resuming speculative reads.
+                    if (!urgentOnly && _connectionCeiling < MaxConnections)
+                    {
+                        var drain = _lastRangeCancellation.AddMilliseconds(300) - now;
+                        if (drain > wait) wait = drain;
+                    }
+                }
+                if (wait.TotalMilliseconds >= 1)
                 {
                     try
                     {
@@ -1016,12 +1030,20 @@ namespace StremioXbox.Core
                     {
                         return;
                     }
+
+                    continue;
                 }
 
                 List<Chunk> run = null;
                 lock (_lock)
                 {
-                    var chunk = _disposed ? null : PickNextLocked(urgentOnly);
+                    // With only one prefetch worker left, lend the spare connection
+                    // to sequential playback unless the server refused that pair.
+                    if (urgentOnly && _singleConnection) return;
+                    var spare = urgentOnly && (_connectionCeiling != 1 || _holdReadAhead ||
+                        _recentReads.Count < 3 || FirstMissingLocked(_pressureStart,
+                            Math.Min(_chunkCount - 1, _pressureStart + 24)) < 0);
+                    var chunk = _disposed ? null : PickNextLocked(spare);
                     if (chunk != null)
                     {
                         chunk.Downloading = true;
@@ -1032,6 +1054,12 @@ namespace StremioXbox.Core
                         var anchor = chunk.Index >= _frontChunk ? _frontChunk : chunk.Index >= _leadChunk ? _leadChunk : _playheadChunk;
                         var ahead = chunk.Index - anchor;
                         var most = urgentOnly || chunk.Waiters > 0 || ahead < 12 ? 1 : (int)Math.Min(MaxRunChunks, ahead / 8 + 1);
+                        // With few connections left after throttling, a round trip per MiB
+                        // can cost more than the transfer. Keep urgent reads independent.
+                        if (!spare && _connectionCeiling <= 3 && !_holdReadAhead && chunk.Index >= _playheadChunk)
+                        {
+                            most = _connectionCeiling <= 2 && !_singleConnection ? 12 : 8;
+                        }
                         var last = Math.Min(_chunkCount - 1, ReadAheadEnd);
                         for (var i = chunk.Index + 1; run.Count < most && i <= last; i++)
                         {
@@ -1065,13 +1093,13 @@ namespace StremioXbox.Core
                     continue;
                 }
 
-                await DownloadRunAsync(run, token);
+                await DownloadRunAsync(run, token, urgentOnly);
             }
         }
 
         // Downloads consecutive chunks with one range request, handing each one over as soon as its bytes are
         // in. A retry continues from the first chunk not finished yet.
-        private async Task DownloadRunAsync(List<Chunk> run, CancellationToken token)
+        private async Task DownloadRunAsync(List<Chunk> run, CancellationToken token, bool urgentOnly)
         {
             var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
             var mine = cancel.Token; // Also cancelled when a seek leaves these chunks behind.
@@ -1217,6 +1245,13 @@ namespace StremioXbox.Core
                         }
 
                         var pause = Throttled(ex);
+                        // Return the rejected range to the queue so a retiring worker
+                        // can exit before the next wave of requests.
+                        if (Volatile.Read(ref _retiring) > 0 || (urgentOnly && Volatile.Read(ref _singleConnection)))
+                        {
+                            cancel.Cancel();
+                            break;
+                        }
                         try
                         {
                             await Task.Delay(pause, mine);
@@ -1458,12 +1493,24 @@ namespace StremioXbox.Core
                 if (DateTime.UtcNow - _lastThrottleCut >= pause)
                 {
                     _lastThrottleCut = DateTime.UtcNow;
-                    var fewer = string.Empty;
-                    if (_connections > MinConnections)
+                    var draining = DateTime.UtcNow - _lastRangeCancellation < TimeSpan.FromSeconds(1);
+                    if (_connections == MinConnections && !draining)
                     {
-                        _connections--;
+                        _singleConnection = true;
+                        _connectionCeiling = MinConnections;
+                    }
+                    var fewer = string.Empty;
+                    // The server may still count a recently cancelled range. Observe
+                    // Retry-After, but don't permanently lower an already small pool
+                    // on a transient overlap immediately after a seek.
+                    if (_connections > MinConnections && (_connections > 3 || !draining))
+                    {
+                        // At two slots the urgent worker is also a prefetcher. Count
+                        // it now instead of waiting for a third request to be refused.
+                        var retire = _connections == 3 ? 2 : 1;
+                        _connections -= retire;
                         _connectionCeiling = _connections;
-                        Interlocked.Increment(ref _retiring);
+                        Interlocked.Add(ref _retiring, retire);
                         fewer = "; connections down to " + _connections;
                     }
 

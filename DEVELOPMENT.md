@@ -80,6 +80,23 @@ Stream lookup, startup backoff and link refreshes now observe cancellation. Seek
 
 Each playback item now owns its subtitle fallback timer. Only unresolved downloads in the requested language can defer embedded captions. AudioChoiceTests covers duplicate results, mixed languages and a replacement player with the same track labels. Xbox loaded an English SRT while a second language was delayed and completed a five-second MP4. The embedded fallback and timer isolation were checked in desktop tests, not with this MP4.
 
+## v0.2.74
+
+After HTTP 429, workers group consecutive ranges and share the urgent connection when the buffer is low. SeekBenchmark --throttle exercises a two-second Retry-After, the connection ceiling and a subsequent seek. TRACE_RANGES=1 records request offsets and timing on the local server.
+
+Local comparison with PLAY_SECONDS=300, COLD_MS=300, LIMIT=3, MBPS=9 and --large --pressure --dual --reverse. Both builds verified 4,800 MiB against a synthetic 128 GiB file. The paced portion targets 300 seconds. Request totals include the initial boundary seeks.
+
+| Metric | v0.2.73 | v0.2.74 |
+| --- | ---: | ---: |
+| Elapsed seconds | 1,277.024 | 305.677 |
+| Reads above 125 ms | 4,515 | 72 |
+| Worst read in ms | 824 | 280 |
+| Requests | 4,880 | 481 |
+| Refused | 10 | 9 |
+| Peak cached MiB | 32 | 32 |
+
+Xbox checks used a separate five-second MP4. Back cancelled a delayed startup, four alternating seeks reached their targets after playback began, and repeated sessions returned to Home. Sampled playback memory varied from 923 to 1,150 MB. This short test cannot rule out long-session leaks. The simulation still missed the playback target by 5.7 seconds.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

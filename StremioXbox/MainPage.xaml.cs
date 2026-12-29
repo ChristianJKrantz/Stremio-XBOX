@@ -165,7 +165,12 @@ namespace StremioXbox
         {
             InitializeComponent();
             Loaded += OnLoaded;
-            SetUpFades();
+            ApplyMotion();
+            if (Windows.Foundation.Metadata.ApiInformation.IsEventPresent("Windows.UI.ViewManagement.UISettings", "AnimationsEnabledChanged"))
+            {
+                _uiSettings.AnimationsEnabledChanged += (sender, args) =>
+                    _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, ApplyMotion);
+            }
 
             // The Skip intro / Up Next cards sit low in the corner and move up above the bar while it shows.
             Osd.RegisterPropertyChangedCallback(VisibilityProperty, (sender, property) =>
@@ -1224,6 +1229,7 @@ namespace StremioXbox
                 ["type"] = JsonValue.CreateStringValue("config"),
                 ["nativePlayer"] = JsonValue.CreateBooleanValue(_nativePlayerEnabled),
                 ["keyboardNav"] = JsonValue.CreateBooleanValue(!IsXbox),
+                ["reduceMotion"] = JsonValue.CreateBooleanValue(_motionOff),
             };
 
             try
@@ -4625,12 +4631,12 @@ namespace StremioXbox
             Slide(UpNextShift, lift);
         }
 
-        private static void Slide(TranslateTransform shift, double to)
+        private void Slide(TranslateTransform shift, double to)
         {
             var animation = new DoubleAnimation
             {
                 To = to,
-                Duration = TimeSpan.FromMilliseconds(260),
+                Duration = _motionOff ? TimeSpan.Zero : TimeSpan.FromMilliseconds(260),
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
             };
             Storyboard.SetTarget(animation, shift);
@@ -4658,8 +4664,8 @@ namespace StremioXbox
 
                 foreach (var element in new UIElement[] { Osd, TrackMenu, SkipIntro, UpNext, CenterIndicator, Toast, LoadingPanel, Preferences })
                 {
-                    ElementCompositionPreview.SetImplicitShowAnimation(element, Fade(0f, 1f, 220));
-                    ElementCompositionPreview.SetImplicitHideAnimation(element, Fade(1f, 0f, 180));
+                    ElementCompositionPreview.SetImplicitShowAnimation(element, _motionOff ? null : Fade(0f, 1f, 220));
+                    ElementCompositionPreview.SetImplicitHideAnimation(element, _motionOff ? null : Fade(1f, 0f, 180));
                 }
             }
             catch (Exception ex)

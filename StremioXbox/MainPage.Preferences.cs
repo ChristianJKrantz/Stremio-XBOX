@@ -11,7 +11,7 @@ namespace StremioXbox
     {
         private static readonly string[] PreferenceNames =
         {
-            "Interface size", "D-pad seek", "Hide controls after", "External subtitles", "Playback statistics"
+            "Interface size", "D-pad seek", "Hide controls after", "External subtitles", "Playback statistics", "Motion"
         };
         private static readonly string[] PreferenceHints =
         {
@@ -19,7 +19,8 @@ namespace StremioXbox
             "Choose how far a single left or right press moves. LB and RB always jump 10 seconds.",
             "Set how long the progress bar stays visible during playback. It stays on while paused.",
             "Load subtitles from streams and add-ons on the next video. Embedded tracks are always available.",
-            "Show video format, average bitrate and available buffer with the playback controls."
+            "Show video format, average bitrate and available buffer with the playback controls.",
+            "Follow the system animation setting or reduce scrolling, poster zoom and overlay transitions."
         };
         private static readonly int[] SeekSteps = { 5, 10, 15, 30 };
         private static readonly int[] ControlTimes = { 2, 4, 6, 8, 10 };
@@ -28,6 +29,16 @@ namespace StremioXbox
         private int _controlsSeconds = ReadSetting("controlsSeconds", 4);
         private bool _showStats = ReadSetting("showStats", false);
         private string _videoSummary;
+        private bool _reduceMotion = ReadSetting("reduceMotion", false);
+        private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new Windows.UI.ViewManagement.UISettings();
+        private bool _motionOff;
+
+        private void ApplyMotion()
+        {
+            _motionOff = _reduceMotion || !_uiSettings.AnimationsEnabled;
+            SetUpFades();
+            SendConfigToPage();
+        }
 
         private string PreferenceValue(int index)
         {
@@ -37,7 +48,8 @@ namespace StremioXbox
                 case 1: return _seekStep + " s";
                 case 2: return _controlsSeconds + " s";
                 case 3: return _attachSubtitles ? "On" : "Off";
-                default: return _showStats ? "On" : "Off";
+                case 4: return _showStats ? "On" : "Off";
+                default: return _reduceMotion ? "Reduced" : "System";
             }
         }
 
@@ -85,6 +97,11 @@ namespace StremioXbox
                     case 4:
                         _showStats = !_showStats;
                         SaveSetting("showStats", _showStats);
+                        break;
+                    case 5:
+                        _reduceMotion = !_reduceMotion;
+                        SaveSetting("reduceMotion", _reduceMotion);
+                        ApplyMotion();
                         break;
                 }
 

@@ -54,6 +54,12 @@ The public build shows the buffered portion on the timeline and labels the face 
 
 When two fields asked for focus in quick succession, Xbox restored the first one. The native focus pass now uses the newest request and invalidates pending work on page replacement, playback or backgrounding. The page discards superseded requests and releases the field reference after a reply or timeout. All 56 shell checks passed. On Xbox two temporary search fields changed from one callback on the first field and zero on the second to zero on the first and one on the second. A separate input received all seven test characters via the remote typing bridge and was removed without submitting a form.
 
+## v0.2.68
+
+The player model load and metadata checks share a 3.5-second deadline. A missing poll preserves known episode controls, and manual Next can use the last episode link if state is unavailable. The shell suite reproduced an indefinitely pending load and controls disappearing after a failed lookup. All 65 checks now pass, including stale episode and mid-scroll motion tests.
+
+Motion follows the system by default. The Reduced option persisted after restarting the Xbox app. Verified the browsing interface received the new value after relaunch and restored System. The previous session build also completed buffered sample playback. Episode tests used simulated state to keep personal data unchanged.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

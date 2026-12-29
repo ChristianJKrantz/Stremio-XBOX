@@ -122,6 +122,7 @@
                 if (message && message.type === 'config') {
                     nativePlayerEnabled = message.nativePlayer !== false;
                     keyboardNavigation = message.keyboardNav === true;
+                    setReducedMotion(message.reduceMotion === true);
                     log('info', 'Native player ' + (nativePlayerEnabled ? 'enabled' : 'disabled') + ', keyboard navigation ' + (keyboardNavigation ? 'on' : 'off'));
                 } else if (message && message.type === 'nav') {
                     onNavigate(message.action);
@@ -550,6 +551,20 @@
     var SPRING = 260;          // Spring stiffness (critically damped): settles in about 0.35 s.
     var GLIDE_SETTLE_MS = 500;
     var glides = [];
+    var reduceMotion = false;
+
+    function setReducedMotion(enabled) {
+        reduceMotion = enabled;
+        document.documentElement.classList[enabled ? 'add' : 'remove']('__sx-reduced');
+        if (enabled) {
+            glides.forEach(function (g) {
+                if (!g.cancelled) {
+                    g.container[g.axis === 'y' ? 'scrollTop' : 'scrollLeft'] = g.target;
+                    g.cancelled = true;
+                }
+            });
+        }
+    }
     var externalScrolls = 0;
     var frame = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : function (f) { return setTimeout(function () { f(Date.now()); }, 16); };
 
@@ -597,16 +612,21 @@
         if (Math.abs(delta) < 1) {
             return;
         }
-        var g = glides.filter(function (x) { return x.container === container && x.axis === axis; })[0];
+        var g = glides.filter(function (x) { return !x.cancelled && x.container === container && x.axis === axis; })[0];
         var now = axis === 'y' ? container.scrollTop : container.scrollLeft;
         var max = axis === 'y' ? container.scrollHeight - container.clientHeight : container.scrollWidth - container.clientWidth;
+        var target = Math.max(0, Math.min(max, now + delta));
+        if (reduceMotion) {
+            container[axis === 'y' ? 'scrollTop' : 'scrollLeft'] = target;
+            return;
+        }
         if (!g) {
             g = { container: container, axis: axis, pos: now, speed: 0 };
             glides.push(g);
             container.style.scrollBehavior = 'auto'; // A CSS smooth scroll would fight the glide.
         }
         // The element was measured at the current scroll position, so aim from there.
-        g.target = Math.max(0, Math.min(max, now + delta));
+        g.target = target;
         if (g.running) {
             return;
         }
@@ -1431,6 +1451,9 @@
             // Highlighted posters grow slightly; the transition stays on them so they also shrink back smoothly.
             '.' + ANIM_CLASS + '{transition:transform .22s cubic-bezier(.2,.8,.2,1),outline-offset .22s ease !important;}' +
             '.' + FOCUS_CLASS + '-zoom.' + FOCUS_CLASS + '{transform:scale(1.06) !important;}' +
+            'html.__sx-reduced,html.__sx-reduced *{scroll-behavior:auto !important;}' +
+            'html.__sx-reduced .' + ANIM_CLASS + ',html.__sx-reduced #__sx-menu,html.__sx-reduced .__sx-menu-card,html.__sx-reduced .__sx-toast{animation:none !important;transition:none !important;}' +
+            'html.__sx-reduced .' + FOCUS_CLASS + '-zoom.' + FOCUS_CLASS + '{transform:none !important;}' +
             // Nothing else shows Stremio's own focus ring while the controller drives the page.
             'html.__sx-nav :focus:not(.' + FOCUS_CLASS + '),html.__sx-nav :focus-visible:not(.' + FOCUS_CLASS + '){outline:none !important;}';
         (document.head || document.documentElement).appendChild(style);
@@ -1556,6 +1579,7 @@
     var CORE_INFO_TIMEOUT_MS = 3500;
     var NEXT_POLL_MS = 5000;
     var session = null;
+    var lastSessionId = 0;
     var pendingNext = null;
 
     function coreAvailable() {
@@ -1577,17 +1601,20 @@
         }
     }
 
-    // A stalled state read should not block playback or the Up Next screen indefinitely.
-    function readCoreState(model) {
-        var result = coreCall(function (core) { return core.getState(model); }, null);
+    function withCoreTimeout(result, model, timeout) {
         var timer;
         var deadline = new Promise(function (resolve) {
             timer = setTimeout(function () {
                 log('warn', 'Stremio state timed out: ' + model);
                 resolve(null);
-            }, CORE_INFO_TIMEOUT_MS);
+            }, timeout);
         });
         return Promise.race([result, deadline]).finally(function () { clearTimeout(timer); });
+    }
+
+    function readCoreState(model, timeout) {
+        var result = coreCall(function (core) { return core.getState(model); }, null);
+        return withCoreTimeout(result, model, timeout === undefined ? CORE_INFO_TIMEOUT_MS : timeout);
     }
 
     function coreDispatch(action, field) {
@@ -1651,8 +1678,9 @@
             endSession(session, null);
         }
         var loadArgs = playerLoadArgs(stream, parts);
+        lastSessionId = Math.max(lastSessionId + 1, Date.now());
         session = {
-            id: Date.now(),
+            id: lastSessionId,
             loadArgs: loadArgs,
             videoId: loadArgs.streamRequest ? loadArgs.streamRequest.path.id : null,
             loadRequested: false,
@@ -1677,6 +1705,12 @@
         });
     }
 
+    function matchesSession(s, state) {
+        var request = state && state.selected && state.selected.streamRequest;
+        var id = request && request.path && request.path.id;
+        return !!state && (!id || !s.videoId || id === s.videoId);
+    }
+
     // Resolves with the player state once the title is known (or after a few seconds); never rejects.
     function loadSession(s) {
         if (!coreAvailable()) {
@@ -1687,22 +1721,29 @@
             if (s !== session) {
                 return null;
             }
+            // Share one startup deadline between dispatch and metadata polling.
+            // The model can already be available even if the dispatch never replies.
             s.loadRequested = true;
-            return coreDispatch({ action: 'Load', args: { model: 'Player', args: s.loadArgs } }, 'player').then(function () {
-                var started = Date.now();
-                return new Promise(function (resolve) {
-                    (function poll() {
-                        playerState().then(function (state) {
-                            var metaSettled = !s.loadArgs.metaRequest || (state && state.metaItem && state.metaItem.type !== 'Loading');
-                            if ((state && state.selected && metaSettled) || Date.now() - started > CORE_INFO_TIMEOUT_MS || s !== session) {
-                                resolve(state);
-                            } else {
-                                setTimeout(poll, 200);
-                            }
-                        });
-                    })();
+            var end = Date.now() + CORE_INFO_TIMEOUT_MS;
+            var load = coreDispatch({ action: 'Load', args: { model: 'Player', args: s.loadArgs } }, 'player');
+            var last = null;
+            function poll() {
+                var remaining = end - Date.now();
+                if (s !== session || remaining <= 0) { return last; }
+                return readCoreState('player', remaining).then(function (state) {
+                    if (s !== session) { return null; }
+                    if (matchesSession(s, state) && state.selected) {
+                        last = state;
+                        if (!s.loadArgs.metaRequest || (state.metaItem && state.metaItem.type !== 'Loading')) {
+                            return state;
+                        }
+                    }
+                    var delay = Math.min(200, end - Date.now());
+                    if (delay <= 0) { return last; }
+                    return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(poll);
                 });
-            });
+            }
+            return withCoreTimeout(load, 'player load', CORE_INFO_TIMEOUT_MS / 2).then(poll);
         });
     }
 
@@ -1757,6 +1798,7 @@
             startOver = null; // Used, or too old to mean this playback.
         }
         info.next = describeNext(state.nextVideo);
+        s.nextLinks = state.nextVideo && state.nextVideo.deepLinks;
         info.intro = describeIntro(state);
         return info;
     }
@@ -1771,13 +1813,16 @@
                 return;
             }
             playerState().then(function (state) {
-                var label = state ? describeNext(state.nextVideo) : null;
-                if (s === session && label !== s.next) {
+                // A failed poll says nothing about the availability of either control.
+                if (s !== session || s.finishing || !matchesSession(s, state) || !state.selected) { return; }
+                s.nextLinks = state.nextVideo && state.nextVideo.deepLinks;
+                var label = describeNext(state.nextVideo);
+                if (label !== s.next) {
                     s.next = label;
                     post({ type: 'nextInfo', session: s.id, next: label || '' });
                 }
-                var later = state ? describeIntro(state) : null;
-                if (s === session && introKey(later) !== s.intro) {
+                var later = describeIntro(state);
+                if (introKey(later) !== s.intro) {
                     s.intro = introKey(later);
                     post({ type: 'introInfo', session: s.id, introFrom: later ? later.from : 0, introTo: later ? later.to : 0 });
                 }
@@ -1837,8 +1882,13 @@
         }
         Promise.all([s.loadRequested ? playerState() : Promise.resolve(null), stremioSettings()]).then(function (results) {
             if (session !== s) { return; }
-            var next = results[0] && results[0].nextVideo;
-            var links = (next && next.deepLinks) || {};
+            // If a manual request loses the state read, use the same episode the
+            // viewer was offered. Never start automatic playback on a stale result.
+            var state = results[0];
+            var links = matchesSession(s, state)
+                ? state.nextVideo && state.nextVideo.deepLinks
+                : !ended && s.nextLinks;
+            links = links || {};
             var advance = !ended || results[1].bingeWatching !== false;
             var target = advance ? linkHash(links.player) || linkHash(links.metaDetailsStreams) : '';
             endSession(s, null);

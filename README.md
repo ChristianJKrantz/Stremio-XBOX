@@ -187,6 +187,8 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
 
 Press **Y** while browsing to adjust interface size (60–125%), D-pad seek distance, how long playback controls stay on screen, external subtitles and playback statistics. Settings are saved on this Xbox. With statistics enabled, press ▲ during playback to see the video format, average bitrate and buffered data when available.
 
+Under **Motion**, choose **System** to follow the console animation setting or **Reduced** for instant scrolling without poster zoom, menu transitions or player overlay fades. This preference only affects Stremio.
+
 Any connected controller can take over. Press a button on the other controller to switch.
 
 </td>

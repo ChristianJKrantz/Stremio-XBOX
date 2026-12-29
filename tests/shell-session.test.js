@@ -107,7 +107,8 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(source, sandbox, { filename: 'shell.js' });
+// Exercise the private scrolling function without exporting it to the real page.
+vm.runInContext(source.replace('var glides = [];', 'var glides = []; window.testGlide = glide;'), sandbox, { filename: 'shell.js' });
 fire('DOMContentLoaded');
 
 // ---- Helpers ----
@@ -381,6 +382,66 @@ async function openPlayer() {
         sample.subtitles.map(function (sub) { return sub.url.split('/').pop(); }).join() === 'a.srt,b.srt,c.srt', sample);
     if (sample) { send({ type: 'player', event: 'stopped', session: sample.session }); }
 
+    // A never-settled Load dispatch must not strand the native preparation screen.
+    sandbox.localStorage.getItem = () => null;
+    sandbox.fetch = () => Promise.reject(new Error('offline'));
+    const dispatchModel = core.dispatch;
+    let finishLoad;
+    core.dispatch = function (action, field) {
+        dispatchModel(action, field);
+        return action.action === 'Load' ? new Promise(resolve => { finishLoad = resolve; }) : Promise.resolve();
+    };
+    posts = []; coreLog = [];
+    await openPlayer();
+    const loadTimeout = await waitFor(() => postsOf('play')[0], 5000);
+    check('M stalled Load falls back to playback', !!loadTimeout);
+    if (loadTimeout) send({type:'player', event:'stopped', session:loadTimeout.session});
+    core.dispatch = dispatchModel;
+    if (finishLoad) finishLoad();
+    await sleep(300);
+    check('M late completion cannot launch a second player', !!loadTimeout && postsOf('play').length === 1);
+    if (!loadTimeout && postsOf('play')[0]) send({type:'player',event:'stopped',session:postsOf('play')[0].session});
+
+    // Missing state during a transient poll must not clear known next/intro controls.
+    posts = [];
+    await openPlayer();
+    const transient = await waitFor(() => postsOf('play')[0], 2500);
+    const savedRead = core.getState;
+    let polls = 0;
+    core.getState = model => {
+        if (model !== 'player') return savedRead(model);
+        polls++;
+        return Promise.resolve(null);
+    };
+    await waitFor(() => polls, 5500);
+    await sleep(100);
+    check('N unavailable state keeps episode controls', transient && transient.next && polls &&
+        !postsOf('nextInfo').length && !postsOf('introInfo').length);
+    if (transient) {
+        send({type:'player',event:'next',session:transient.session});
+        await waitFor(() => postsOf('playerIdle').length, 1200);
+        check('N manual next uses last known episode when state unavailable',
+            location.hash === '#/detail/series/tt0903747/tt0903747%3A1%3A2', location.hash);
+    }
+    core.getState = savedRead;
+    posts = [];
+    let stalePolls = 0;
+    core.getState = model => {
+        if (model !== 'player') return savedRead(model);
+        const state = playerState();
+        if (!stalePolls++) {
+            state.selected = {streamRequest:{path:{id:'unrelated'}}};
+            state.metaItem = {type:'Ready',content:{name:'Wrong episode'}};
+        }
+        return Promise.resolve(state);
+    };
+    await openPlayer();
+    const fresh = await waitFor(() => postsOf('play')[0], 3000);
+    check('O previous episode cannot supply title or progress', stalePolls > 1 &&
+        fresh && fresh.title === 'Breaking Bad' && fresh.startPosition === 1500000);
+    if (fresh) send({type:'player',event:'stopped',session:fresh.session});
+    core.getState = savedRead;
+
     const focusedFields = [];
     function field(type) {
         const el = { tagName: 'INPUT', type, isConnected: true, value: '', classList: { contains: () => false },
@@ -415,6 +476,21 @@ async function openPlayer() {
     const n = postsOf('textFocus').length;
     focusField(field('checkbox'));
     check('L checkbox does not request keyboard', postsOf('textFocus').length === n);
+
+    const scroller = { scrollTop: 0, scrollLeft: 0, scrollHeight: 900, clientHeight: 300, scrollWidth: 700, clientWidth: 300, style: {} };
+    send({ type: 'config', nativePlayer: true, reduceMotion: false });
+    sandbox.testGlide(scroller, 'y', 300);
+    check('P normal scrolling is animated', scroller.scrollTop === 0);
+    send({ type: 'config', nativePlayer: true, reduceMotion: true });
+    check('P reducing motion finishes active scroll immediately', classes['__sx-reduced'] && scroller.scrollTop === 300);
+    sandbox.testGlide(scroller, 'x', 900);
+    sandbox.testGlide(scroller, 'y', -75);
+    await sleep(80);
+    check('P reduced scrolling clamps both axes and cancels old frames', scroller.scrollLeft === 400 && scroller.scrollTop === 225);
+    send({ type: 'config', nativePlayer: true, reduceMotion: false });
+    sandbox.testGlide(scroller, 'y', 120);
+    await waitFor(() => scroller.scrollTop === 345, 1500);
+    check('P animations can resume', !classes['__sx-reduced'] && scroller.scrollTop === 345);
 
     console.log(results.join('\n'));
     const failed = results.filter(function (r) { return r.indexOf('PASS') !== 0; }).length;

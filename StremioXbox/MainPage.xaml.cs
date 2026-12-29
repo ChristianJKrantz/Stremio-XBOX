@@ -1267,6 +1267,7 @@ namespace StremioXbox
             _upNextDismissed = false;
             _skipIntroDismissed = false;
             ApplyIntro(request.IntroFromMs, request.IntroToMs);
+            SetCaptionLayout(false);
             _subtitleUserChoice = false;
             _subtitleAutoDone = false;
             _embeddedSubtitleAllowed = false;
@@ -1951,6 +1952,7 @@ namespace StremioXbox
 
                 LogSubtitleTracks(sender2);
                 AutoSelectSubtitles(sender2);
+                UpdateCaptionLayout(sender2);
                 RefreshSubtitleMenu(sender2);
             });
             try
@@ -3983,6 +3985,7 @@ namespace StremioXbox
                     tracks.SetPresentationMode((uint)index, TimedMetadataTrackPresentationMode.PlatformPresented);
                 }
 
+                SetCaptionLayout(index >= 0);
                 if (byUser)
                 {
                     _restoreSubtitle = null;
@@ -4623,10 +4626,51 @@ namespace StremioXbox
             CenterRing.IsActive = kind == "buffering";
         }
 
-        // Skip intro / Up Next: in the bottom corner, lifted just above the bar while the bar is showing.
+        // The platform draws subtitles below XAML. Keep both the controls and their
+        // gradient out of the lower caption area, including while paused or seeking.
+        private void UpdateCaptionLayout(MediaPlaybackItem item)
+        {
+            try
+            {
+                var tracks = item.TimedMetadataTracks;
+                for (var i = 0; i < tracks.Count; i++)
+                {
+                    if (IsSubtitleTrack(tracks[i]) && tracks.GetPresentationMode((uint)i) != TimedMetadataTrackPresentationMode.Disabled)
+                    {
+                        SetCaptionLayout(true);
+                        return;
+                    }
+                }
+
+                SetCaptionLayout(false);
+            }
+            catch (Exception ex)
+            {
+                Log("warn", "Subtitle layout unavailable: " + ex.GetType().Name);
+            }
+        }
+
+        private void SetCaptionLayout(bool active)
+        {
+            var edge = active ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            if (Osd.VerticalAlignment == edge) return;
+
+            Osd.VerticalAlignment = edge;
+            Osd.Padding = active ? new Thickness(72, 44, 72, 140) : new Thickness(72, 140, 72, 44);
+            if (Osd.Background is LinearGradientBrush gradient)
+            {
+                gradient.StartPoint = new Windows.Foundation.Point(0, active ? 1 : 0);
+                gradient.EndPoint = new Windows.Foundation.Point(0, active ? 0 : 1);
+            }
+
+            PositionCards();
+        }
+
+        // Keep the episode cards clear of the controls and the bottom subtitle lines.
         private void PositionCards()
         {
-            var lift = Osd.Visibility == Visibility.Visible && Osd.ActualHeight > 0 ? -Math.Max(0, Osd.ActualHeight - 150) : 0;
+            var lift = Osd.VerticalAlignment == VerticalAlignment.Top ? -156 :
+                Osd.Visibility == Visibility.Visible ? -Math.Max(0, Osd.ActualHeight - 150) : 0;
             Slide(SkipIntroShift, lift);
             Slide(UpNextShift, lift);
         }

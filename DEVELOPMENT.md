@@ -60,6 +60,10 @@ The player model load and metadata checks share a 3.5-second deadline. A missing
 
 Motion follows the system by default. The Reduced option persisted after restarting the Xbox app. Verified the browsing interface received the new value after relaunch and restored System. The previous session build also completed buffered sample playback. Episode tests used simulated state to keep personal data unchanged.
 
+## v0.2.69
+
+The seek bar overlapped platform subtitles and the gradient made them hard to read. With a subtitle track selected, the controls now appear at the top and episode cards move above the lower caption area. Xbox screenshots of one-second reference cues showed the expected line at 1.9 and 2.1 seconds. Turning subtitles off restored the bottom controls. This verifies the sampled positions and layout, not frame-level timing across codecs.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

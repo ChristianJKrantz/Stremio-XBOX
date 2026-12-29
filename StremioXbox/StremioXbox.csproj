@@ -64,6 +64,7 @@
     <Compile Include="Core\AudioChoice.cs" />
     <Compile Include="Core\SubtitleKeys.cs" />
     <Compile Include="Core\BufferedHttpStream.cs" />
+    <Compile Include="Core\SubtitleDownload.cs" />
     <Compile Include="Core\DisplayModeManager.cs" />
     <Compile Include="Core\FileLog.cs" />
     <Compile Include="Core\GamepadInput.cs" />

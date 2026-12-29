@@ -22,6 +22,12 @@ On Xbox, switching from AAC to Dolby Digital restored the first English caption 
 
 The audio choice suite also checks duplicate caption identity and reversed download order. Test builds used versions 0.2.53 and 0.2.54.
 
+## v0.2.58
+
+The caption downloader now streams up to 2 MiB per file and cancels requests and retry delays on stop or source replacement. The loopback test accepted the exact limit, rejected one byte over with chunked encoding, and skipped an oversized declared body. With cancellation scheduled at 500 ms, a stalled response stopped at 505 ms and a 10-second retry wait at 518 ms. Video cache pressure testing verified all bytes as the cache moved from 73 to 32 to 68 MiB.
+
+On Xbox, two downloaded English tracks resolved in different orders across sessions. The menu now uses provider order. Four consecutive starts passed order, focus and selection checks. A separate test restored the second downloaded caption after a codec change and confirmed visible text after a seek. The synthetic caption spanned the whole clip, so frame-level timing still needs a timed reference. The signed release passed launch and settings navigation on Xbox.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

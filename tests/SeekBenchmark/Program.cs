@@ -36,6 +36,12 @@ internal static class Program
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--subtitles") >= 0)
+        {
+            await VerifySubtitles(new Uri(url));
+            return;
+        }
+
         if (Array.IndexOf(args, "--memory") >= 0)
         {
             await VerifyMemoryPressure(url);
@@ -252,6 +258,49 @@ internal static class Program
         }
     }
 
+    private static async Task VerifySubtitles(Uri server)
+    {
+        foreach (var name in new[] { "exact", "excess", "declared", "stall", "busy", "ok" })
+        {
+            var cancel = name == "stall" || name == "busy";
+            using (var timeout = new CancellationTokenSource(cancel ? 500 : 5000))
+            {
+                var elapsed = Stopwatch.StartNew();
+                try
+                {
+                    var bytes = await SubtitleDownload.FetchAsync(new Uri(server, "/caption/" + name), timeout.Token, Console.WriteLine);
+                    var expected = name == "exact" ? SubtitleDownload.MaxBytes : name == "ok" ? 3 : -1;
+                    if (cancel || (bytes?.Length ?? -1) != expected) throw new Exception("Unexpected response for " + name);
+                }
+                catch (OperationCanceledException) when (cancel && timeout.IsCancellationRequested)
+                {
+                    if (elapsed.ElapsedMilliseconds > 2000) throw new Exception("Slow cancellation");
+                }
+
+                Console.WriteLine("PASS " + name + " " + elapsed.ElapsedMilliseconds + " ms");
+            }
+        }
+    }
+
+    private static async Task ServeCaption(NetworkStream stream, string name)
+    {
+        var length = SubtitleDownload.MaxBytes + (name == "exact" ? 0 : 1);
+        var response = name == "busy" ? "429 Busy\r\nRetry-After: 10\r\nContent-Length: 0" :
+            name == "declared" ? "200 OK\r\nContent-Length: " + length :
+            name == "ok" ? "200 OK\r\nContent-Length: 3" : "200 OK\r\nTransfer-Encoding: chunked";
+        var header = Encoding.ASCII.GetBytes("HTTP/1.1 " + response + "\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(header, 0, header.Length);
+        if (name == "declared" || name == "stall")
+        {
+            await Task.Delay(8000);
+            return;
+        }
+
+        if (name == "busy") return;
+        var body = Encoding.ASCII.GetBytes(name == "ok" ? "abc" : length.ToString("X") + "\r\n" + new string('a', length) + "\r\n0\r\n\r\n");
+        await stream.WriteAsync(body, 0, body.Length);
+    }
+
     private static async Task Serve(TcpListener listener)
     {
         while (true)
@@ -290,6 +339,12 @@ internal static class Program
                                 to = long.Parse(spec[1]);
                             }
                         }
+                    }
+
+                    if (requestLine.StartsWith("GET /caption/"))
+                    {
+                        await ServeCaption(stream, requestLine.Split(' ')[1].Substring(9));
+                        return;
                     }
 
                     Interlocked.Increment(ref _requests);

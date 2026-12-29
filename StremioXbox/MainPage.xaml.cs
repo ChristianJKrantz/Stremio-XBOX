@@ -129,6 +129,7 @@ namespace StremioXbox
         // whole file for the next line, at the download edge, holding up the picture (2 s of video per 5 s, for
         // over a minute on a 400 MB episode). Once the rest of the file is in memory those reads cost nothing,
         // and the app switches to the one in the file (timed to this exact release).
+        private readonly Dictionary<string, int> _externalSubtitleOrder = new Dictionary<string, int>();
         private readonly Dictionary<string, string> _externalSubtitleLanguages = new Dictionary<string, string>();
         private int _externalSubtitlesPending; // Added but not loaded (or failed) yet.
         private bool _embeddedSubtitleAllowed; // No downloaded subtitle in the language came in time.
@@ -2680,12 +2681,14 @@ namespace StremioXbox
                 _mediaPlayer = null;
             }
 
-            Interlocked.Increment(ref _subtitleLoads); // Subtitle downloads for this source stop.
+            Interlocked.Increment(ref _subtitleLoads);
+            StopSubtitleDownloads();
             _current = null;
             lock (_subtitleFiles)
             {
                 _subtitleFiles.Clear();
             }
+            _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
             _externalSubtitlesPending = 0;
             _starting = false;
@@ -3828,7 +3831,7 @@ namespace StremioXbox
                     return new
                     {
                         Index = index,
-                        Order = order,
+                        Order = downloaded ? _externalSubtitleOrder[track.Label] : order,
                         Name = name,
                         Group = language ?? name,
                         First = !string.IsNullOrEmpty(preferred) && !string.IsNullOrWhiteSpace(code) && LanguageMatches(code, preferred),
@@ -4201,15 +4204,26 @@ namespace StremioXbox
         // moment all 11 English ones of a film failed. They are downloaded here two at a time, in the page's
         // order (the viewer's language first), retried when the server asks to slow down, and kept for the
         // session so an audio switch (which rebuilds the source) does not fetch them again.
-        private static readonly Windows.Web.Http.HttpClient SubtitleClient = new Windows.Web.Http.HttpClient();
+        private CancellationTokenSource _subtitleStop;
         private readonly Dictionary<string, byte[]> _subtitleFiles = new Dictionary<string, byte[]>();
         private int _subtitleLoads;
 
+        private void StopSubtitleDownloads()
+        {
+            _subtitleStop?.Cancel();
+            _subtitleStop?.Dispose();
+            _subtitleStop = null;
+        }
+
         private void AddExternalSubtitles(MediaSource source, PlayRequest request)
         {
+            _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
             _externalSubtitlesPending = 0;
             var generation = ++_subtitleLoads;
+            StopSubtitleDownloads();
+            _subtitleStop = new CancellationTokenSource();
+            var stopped = _subtitleStop.Token;
             var queue = new List<KeyValuePair<SubtitleSource, Uri>>();
             foreach (var subtitle in request.Subtitles)
             {
@@ -4222,6 +4236,7 @@ namespace StremioXbox
                 var label = string.IsNullOrEmpty(subtitle.Label) ? subtitle.Language : subtitle.Label;
                 // Assign suffixes in request order before concurrent downloads can reorder them.
                 label = SubtitleKeys.DownloadLabel(label, _externalSubtitleLanguages);
+                _externalSubtitleOrder[label] = queue.Count;
                 _externalSubtitleLanguages[label] = subtitle.Language;
                 _externalSubtitlesPending++;
                 queue.Add(new KeyValuePair<SubtitleSource, Uri>(new SubtitleSource(subtitle.Url, subtitle.Language, label), uri));
@@ -4242,7 +4257,17 @@ namespace StremioXbox
                         }
 
                         var entry = queue[index];
-                        var data = await DownloadSubtitleAsync(entry.Value, generation);
+                        byte[] data;
+                        try
+                        {
+                            data = await DownloadSubtitleAsync(entry.Value, generation, stopped);
+                        }
+                        catch (OperationCanceledException) when (stopped.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        if (stopped.IsCancellationRequested) return;
                         var attached = new TaskCompletionSource<bool>();
                         await Dispatcher.RunAsync(CoreDispatcherPriority.Normal, async () =>
                         {
@@ -4261,7 +4286,7 @@ namespace StremioXbox
             }
         }
 
-        private async Task<byte[]> DownloadSubtitleAsync(Uri uri, int generation)
+        private async Task<byte[]> DownloadSubtitleAsync(Uri uri, int generation, CancellationToken stopped)
         {
             lock (_subtitleFiles)
             {
@@ -4271,58 +4296,14 @@ namespace StremioXbox
                 }
             }
 
-            for (var attempt = 1; attempt <= 4 && generation == Volatile.Read(ref _subtitleLoads); attempt++)
+            var data = await SubtitleDownload.FetchAsync(uri, stopped, message => LogAsync("warn", message));
+            lock (_subtitleFiles)
             {
-                try
-                {
-                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
-                    using (var response = await SubtitleClient.GetAsync(uri).AsTask(timeout.Token))
-                    {
-                        var status = (int)response.StatusCode;
-                        if (response.IsSuccessStatusCode)
-                        {
-                            var buffer = await response.Content.ReadAsBufferAsync();
-                            var bytes = new byte[buffer.Length];
-                            using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer))
-                            {
-                                reader.ReadBytes(bytes);
-                            }
-                            lock (_subtitleFiles)
-                            {
-                                if (generation != Volatile.Read(ref _subtitleLoads))
-                                {
-                                    return null;
-                                }
-
-                                _subtitleFiles[uri.AbsoluteUri] = bytes;
-                            }
-
-                            return bytes;
-                        }
-
-                        if (status != 429 && status < 500)
-                        {
-                            LogAsync("warn", "Subtitle download " + status + ": " + uri.Host);
-                            return null;
-                        }
-
-                        var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(attempt * 1.5);
-                        await Task.Delay(wait < TimeSpan.FromSeconds(10) ? wait : TimeSpan.FromSeconds(10));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (attempt == 4)
-                    {
-                        LogAsync("warn", "Subtitle download failed: " + uri.Host + " " + ex.Message);
-                        return null;
-                    }
-
-                    await Task.Delay(TimeSpan.FromSeconds(attempt));
-                }
+                if (generation != Volatile.Read(ref _subtitleLoads)) return null;
+                if (data != null) _subtitleFiles[uri.AbsoluteUri] = data;
             }
 
-            return null;
+            return data;
         }
 
         private async Task AttachSubtitleAsync(MediaSource source, SubtitleSource subtitle, byte[] data, int generation)

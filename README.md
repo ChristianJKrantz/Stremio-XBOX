@@ -154,6 +154,7 @@ freezes the picture. Stremio-XBOX puts its own cache in between:
   file (a "Full" track first) once the rest of the file is in memory, which happens for episodes but not
   for big remuxes. The one inside the file goes on right away only when no downloaded one in that language
   arrives. If a video stutters with subtitles on, pick a downloaded one with X.
+  Each external caption download is limited to 2 MiB. Closing the video cancels pending downloads and retries.
 - **Big remuxes need a fast link.** Debrid servers give each connection only 5-8 Mbps, so the player starts
   with 6 and adds more (up to 8) while the download is slower than the file's bitrate. TorBox refuses more
   than about 10 connections per server for one account and can block an address that keeps asking, so
@@ -254,6 +255,7 @@ Local checks run without an Xbox.
   simulated debrid server, timing seeks and checking every byte. Set `MBPS` and `COLD_MS` to change the
   server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
 - Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
+- Append `-- --subtitles` to check caption size limits, stalled transfers and cancellation during retry delays.
 - `dotnet run -c Release --project tests/AudioChoiceTests` checks track and language selection.
 - `dotnet run -c Release --project tests/GamepadInputTests` simulates held buttons, stick input and controller handoff.
 - `dotnet run -c Release --project tests/DisplayModeTests` simulates refresh-rate matching, HDR fallback and overlapping HDMI requests.

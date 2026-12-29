@@ -72,6 +72,10 @@ With simulated 4K30 and 1080p60 modes, a 1080p60 source used to select 4K30. The
 
 With a 32 MiB cache, a seek into the final 24 MiB of a simulated 128 GiB file left read-ahead at chunk 600. With COLD_MS=100 the read took 5,007 ms before the fix and 1,490–1,666 ms afterward. Run SeekBenchmark with --large --edges to check a footer split across two chunks, a seek into the ending, restart and continuous playback across the tail boundary. The 192 MiB dual-cursor run peaked at 32 MiB cached with no reads over 125 ms. These are local HTTP tests. The signed Xbox build played a separate five-second MP4 to completion.
 
+## v0.2.72
+
+Stream lookup, startup backoff and link refreshes now observe cancellation. SeekBenchmark --cancel alternates stalled headers and stalled bodies, checks that cancelling one reader leaves other readers active, verifies socket closure on disposal and opens a fresh source after cancelling a probe. Three local runs covered 1,152 reads in 48 sessions. Worst shutdown was 31 ms and stalled probes disconnected within 1 ms. On Xbox, Back during a delayed lookup returned an inactive player in 167 ms including remote control and state polling. The next five-second MP4 played to completion without a late error from the cancelled stream.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

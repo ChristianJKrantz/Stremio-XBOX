@@ -1318,7 +1318,8 @@ namespace StremioXbox
             UpdateLoading();
             StartProgressTimer();
 
-            _ = OpenSourceAsync(request, _mediaPlayer);
+            _sourceStop = new CancellationTokenSource();
+            _ = OpenSourceAsync(request, _mediaPlayer, _sourceStop.Token);
         }
 
         private void OnNaturalVideoSizeChanged(MediaPlaybackSession sender, object args)
@@ -1846,29 +1847,31 @@ namespace StremioXbox
             });
         }
 
+        private CancellationTokenSource _sourceStop;
+
         // Resolves the addon URL (redirects, size), then either feeds the player from the app's own
         // multi-connection RAM buffer or, as a fallback, hands it the URL directly.
-        private async Task OpenSourceAsync(PlayRequest request, MediaPlayer player)
+        private async Task OpenSourceAsync(PlayRequest request, MediaPlayer player, CancellationToken token)
         {
             try
             {
                 // A server that refuses connections for a moment (seen with a TorBox CDN node) gets two more
                 // tries; when it stays unreachable, say so. Handing the player the URL then only failed later
                 // with "the Xbox can't play this format".
-                var probe = await HttpChunkCache.ResolveAsync(request.Url, LogAsync);
-                for (var attempt = 2; probe == null && attempt <= 3 && player == _mediaPlayer; attempt++)
+                var probe = await HttpChunkCache.ResolveAsync(request.Url, LogAsync, token);
+                for (var attempt = 2; probe == null && attempt <= 3 && !token.IsCancellationRequested && player == _mediaPlayer; attempt++)
                 {
                     LoadingText.Text = "Connecting to the stream's server (try " + attempt + " of 3)";
-                    await Task.Delay(TimeSpan.FromSeconds(attempt == 2 ? 1.5 : 3));
-                    if (player != _mediaPlayer)
+                    await Task.Delay(TimeSpan.FromSeconds(attempt == 2 ? 1.5 : 3), token);
+                    if (token.IsCancellationRequested || player != _mediaPlayer)
                     {
                         return;
                     }
 
-                    probe = await HttpChunkCache.ResolveAsync(request.Url, LogAsync);
+                    probe = await HttpChunkCache.ResolveAsync(request.Url, LogAsync, token);
                 }
 
-                if (player != _mediaPlayer)
+                if (token.IsCancellationRequested || player != _mediaPlayer)
                 {
                     return; // Stopped while resolving.
                 }
@@ -1920,7 +1923,7 @@ namespace StremioXbox
             }
             catch (Exception ex)
             {
-                if (player != _mediaPlayer)
+                if (token.IsCancellationRequested || player != _mediaPlayer)
                 {
                     return;
                 }
@@ -2735,6 +2738,9 @@ namespace StremioXbox
 
         private void StopPlayback(bool resetDisplay)
         {
+            _sourceStop?.Cancel();
+            _sourceStop?.Dispose();
+            _sourceStop = null;
             _seekAbort?.TrySetResult(false);
             _seekAbort = null;
             if (_mediaPlayer != null)

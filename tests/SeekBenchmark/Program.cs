@@ -30,6 +30,7 @@ internal static class Program
     private static byte At(long p) => (byte)((p * 31) ^ (p >> 8) ^ (p >> 16) ^ (p >> 24) ^ (p >> 32) ^ (p >> 40));
 
     private static int _faults;
+    private static readonly int[] Stalled = new int[17], Closed = new int[17];
 
     private static async Task Main(string[] args)
     {
@@ -40,6 +41,11 @@ internal static class Program
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--cancel") >= 0)
+        {
+            await VerifyShutdown(url);
+            return;
+        }
         if (Array.IndexOf(args, "--small-reads") >= 0)
         {
             await VerifySmallReads(url);
@@ -241,6 +247,58 @@ internal static class Program
             Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}",
                 seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused);
         }
+    }
+
+    private static async Task VerifyShutdown(string url)
+    {
+        var worst = 0L;
+        for (var round = 0; round < 16; round++)
+        {
+            using (var cache = new HttpChunkCache(url, new Uri(url + "?stall=" + round), FileSize, 1, 2L << 20, (level, text) => { }))
+            using (var cancel = new CancellationTokenSource())
+            {
+                var reads = new Task<int>[24];
+                for (int i = 0; i < reads.Length; i++)
+                    reads[i] = cache.ReadAsync(4096 + i * 65536, new Windows.Storage.Streams.Buffer(64), 0, 64,
+                        i % 2 == 0 ? cancel.Token : CancellationToken.None);
+                var watch = Stopwatch.StartNew();
+                while (Volatile.Read(ref Stalled[round]) == 0 && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
+                if (Stalled[round] == 0) throw new Exception("Server did not reach stall");
+                watch.Restart();
+                cancel.Cancel();
+                for (int i = 0; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
+                if (reads[1].IsCompleted) throw new Exception("Independent read was interrupted");
+                cache.Dispose();
+                for (int i = 1; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
+                while (Volatile.Read(ref Closed[round]) != Volatile.Read(ref Stalled[round]) && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
+                if (Closed[round] != Stalled[round]) throw new Exception("Stalled connection survived cache disposal on round " + round);
+                worst = Math.Max(worst, watch.ElapsedMilliseconds);
+            }
+        }
+        Console.WriteLine("384 cancelled reads across 16 sessions, worst shutdown {0} ms", worst);
+        using (var cancel = new CancellationTokenSource())
+        {
+            var probe = HttpChunkCache.ResolveAsync(url + "?stall=16", (level, text) => { }, cancel.Token);
+            var watch = Stopwatch.StartNew();
+            while (Volatile.Read(ref Stalled[16]) == 0 && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
+            if (Stalled[16] == 0) throw new Exception("Probe did not reach server");
+            watch.Restart();
+            cancel.Cancel();
+            if (await Task.WhenAny(probe, Task.Delay(2000)) != probe || await probe != null)
+                throw new Exception("Probe survived cancellation");
+            while (Volatile.Read(ref Closed[16]) != Volatile.Read(ref Stalled[16]) && watch.ElapsedMilliseconds < 2000) await Task.Delay(10);
+            if (Closed[16] != Stalled[16]) throw new Exception("Probe connection leaked");
+            Console.WriteLine("Stalled probe disconnected in {0} ms", watch.ElapsedMilliseconds);
+        }
+        var healthy = await HttpChunkCache.ResolveAsync(url, (level, text) => { });
+        if (healthy == null || !healthy.AcceptsRanges || healthy.Size != FileSize)
+            throw new Exception("Fresh probe after cancellation failed");
+    }
+
+    private static async Task AssertCancelled(Task<int> read)
+    {
+        if (await Task.WhenAny(read, Task.Delay(2000)) != read || !read.IsCanceled)
+            throw new Exception("Read failed to cancel: " + read.Status);
     }
 
     private static async Task VerifyEdges(string url)
@@ -473,6 +531,20 @@ internal static class Program
                     if (requestLine.StartsWith("GET /caption/"))
                     {
                         await ServeCaption(stream, requestLine.Split(' ')[1].Substring(9));
+                        return;
+                    }
+
+                    if (requestLine.Contains("?stall"))
+                    {
+                        var session = int.Parse(requestLine.Split(' ')[1].Split('=')[1]);
+                        if ((session & 1) != 0)
+                        {
+                            var header = Encoding.ASCII.GetBytes($"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{FileSize}\r\nContent-Length: {to - from + 1}\r\n\r\nx");
+                            await stream.WriteAsync(header, 0, header.Length);
+                        }
+                        Interlocked.Increment(ref Stalled[session]);
+                        try { await stream.ReadAsync(new byte[1], 0, 1); }
+                        finally { Interlocked.Increment(ref Closed[session]); }
                         return;
                     }
 

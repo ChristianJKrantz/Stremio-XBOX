@@ -296,7 +296,7 @@ namespace StremioXbox.Core
         /// Follows redirects by hand (e.g. AIOStreams -> Comet -> TorBox CDN), logging each hop, and reads
         /// the file size from a 1-byte range request. Returns null if the URL cannot be resolved.
         /// </summary>
-        public static async Task<StreamProbe> ResolveAsync(string url, Action<string, string> log)
+        public static async Task<StreamProbe> ResolveAsync(string url, Action<string, string> log, CancellationToken token = default(CancellationToken))
         {
             try
             {
@@ -309,17 +309,13 @@ namespace StremioXbox.Core
                     for (var hop = 0; hop < 6; hop++)
                     {
                         var started = DateTime.UtcNow;
+                        token.ThrowIfCancellationRequested();
+                        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
                         using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
                         {
                             request.Headers.TryAppendWithoutValidation("Range", "bytes=0-0");
-                            var send = client.SendRequestAsync(request, HttpCompletionOption.ResponseHeadersRead).AsTask();
-                            if (await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(15))) != send)
-                            {
-                                log("warn", "Probe " + hop + ": " + uri.Host + " timed out");
-                                return null;
-                            }
-
-                            using (var response = await send)
+                            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                            using (var response = await client.SendRequestAsync(request, HttpCompletionOption.ResponseHeadersRead).AsTask(timeout.Token))
                             {
                                 var code = (int)response.StatusCode;
                                 log("info", string.Format("Probe {0}: {1} {2} in {3:0} ms", hop, uri.Host, code, (DateTime.UtcNow - started).TotalMilliseconds));
@@ -349,6 +345,10 @@ namespace StremioXbox.Core
 
                     log("warn", "Probe: too many redirects");
                 }
+            }
+            catch (Exception) when (token.IsCancellationRequested)
+            {
+                return null;
             }
             catch (Exception ex)
             {
@@ -1197,14 +1197,14 @@ namespace StremioXbox.Core
                         _log("warn", "Chunk " + run[done].Index + " attempt " + attempt + ": no data for " + StallTimeout.TotalSeconds + " s; retrying");
                         if (attempt >= 2)
                         {
-                            await ReResolveAfterStallAsync();
+                            await ReResolveAfterStallAsync(mine);
                         }
                     }
                     catch (LinkExpiredException ex)
                     {
                         last = ex;
                         _log("warn", "Chunk " + run[done].Index + ": " + ex.Message + "; resolving the link again");
-                        await ReResolveAsync();
+                        await ReResolveAsync(mine);
                     }
                     catch (ThrottledException ex)
                     {
@@ -1331,9 +1331,17 @@ namespace StremioXbox.Core
         }
 
         // Debrid CDN links expire; resolve the addon URL again (at most every 10 s).
-        private async Task ReResolveAsync()
+        private async Task ReResolveAsync(CancellationToken token)
         {
-            await _resolving.WaitAsync();
+            try
+            {
+                await _resolving.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
             try
             {
                 if (DateTime.UtcNow - _resolvedAt < TimeSpan.FromSeconds(10))
@@ -1341,7 +1349,8 @@ namespace StremioXbox.Core
                     return;
                 }
 
-                var probe = await ResolveAsync(_sourceUrl, _log);
+                var probe = await ResolveAsync(_sourceUrl, _log, token);
+                if (token.IsCancellationRequested) return;
                 _resolvedAt = DateTime.UtcNow;
                 if (probe?.FinalUrl != null && probe.AcceptsRanges && probe.Size == Size)
                 {
@@ -1380,9 +1389,17 @@ namespace StremioXbox.Core
         // connection for about an hour). Asking the debrid service for the link again may hand out another
         // server. Once a minute at most: each try is a call against the service's API limits, and every
         // connection stalls at the same moment.
-        private async Task ReResolveAfterStallAsync()
+        private async Task ReResolveAfterStallAsync(CancellationToken token)
         {
-            await _resolving.WaitAsync();
+            try
+            {
+                await _resolving.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
             try
             {
                 if (DateTime.UtcNow - _stallResolvedAt < TimeSpan.FromSeconds(60))
@@ -1392,7 +1409,8 @@ namespace StremioXbox.Core
 
                 _stallResolvedAt = DateTime.UtcNow;
                 var oldHost = _url?.Host;
-                var probe = await ResolveAsync(_sourceUrl, _log);
+                var probe = await ResolveAsync(_sourceUrl, _log, token);
+                if (token.IsCancellationRequested) return;
                 _resolvedAt = DateTime.UtcNow;
                 if (probe?.FinalUrl != null && probe.AcceptsRanges && probe.Size == Size)
                 {

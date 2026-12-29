@@ -79,6 +79,8 @@ namespace StremioXbox.Core
         private long _useCounter;
         private int _moveLogs;
         private bool _stopStale; // Set by SeekStarted(true); used up by the next read.
+        private long _tailProbe = -1;
+        private int _tailRun;
         private volatile bool _holdReadAhead;
         // Only the latest read of each chunk affects the three-second cursor window.
         private readonly Dictionary<long, int> _recentReads = new Dictionary<long, int>();
@@ -638,7 +640,7 @@ namespace StremioXbox.Core
         // already buffered (leading, up to the edge of the window). The window is anchored on the trailing
         // one: the lowest chunk read in the last 3 s. 0.1.3.3/0.1.3.4 followed the latest read, so playback's
         // own chunks fell behind the window and were evicted once memory filled up.
-        // Reads of the pinned header/tail (container header, MKV cues) do not count.
+        // Ignore isolated header and tail probes (container header, MKV cues).
         /// <summary>
         /// Called by the page before every seek. Forgets recent read positions so the next read sets the
         /// read-ahead window at once; otherwise a jump forward kept downloading the old area for ~3 s
@@ -652,6 +654,8 @@ namespace StremioXbox.Core
             lock (_lock)
             {
                 _recentReads.Clear();
+                _tailProbe = -1;
+                _tailRun = 0;
                 _lastReadChunk = -1;
                 _stopStale = stopOldDownloads;
             }
@@ -661,7 +665,18 @@ namespace StremioXbox.Core
         {
             if (index >= _chunkCount - PinnedTailChunks && _chunkCount > PinnedTailChunks + 1)
             {
-                return null;
+                // Follow continuous playback across the tail boundary. After an explicit
+                // seek, require three consecutive chunks before leaving the old window.
+                var continuing = _lastReadChunk >= 0 && Math.Abs(index - _lastReadChunk) <= 1;
+                if (index != _tailProbe)
+                {
+                    _tailRun = index == _tailProbe + 1 ? _tailRun + 1 : 1;
+                    _tailProbe = index;
+                }
+                if (!continuing && (!_stopStale || _tailRun < 3))
+                {
+                    return null;
+                }
             }
 
             if (index == 0 && _playheadChunk > 1)

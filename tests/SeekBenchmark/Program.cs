@@ -46,6 +46,12 @@ internal static class Program
             return;
         }
 
+        if (Array.IndexOf(args, "--edges") >= 0)
+        {
+            await VerifyEdges(url);
+            return;
+        }
+
         if (large)
         {
             await VerifyLargeFile(url, Array.IndexOf(args, "--pressure") >= 0, Array.IndexOf(args, "--dual") >= 0, Array.IndexOf(args, "--reverse") >= 0);
@@ -234,6 +240,31 @@ internal static class Program
 
             Console.WriteLine("{0} MiB in {1} ms, peak cached {2} MiB, slow reads (>125 ms) {3}, worst {4} ms, requests {5}, refused {6}",
                 seconds * 16, clock.ElapsedMilliseconds, peak, slow, worst, _requests, _refused);
+        }
+    }
+
+    private static async Task VerifyEdges(string url)
+    {
+        const int mib = 1 << 20;
+        using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 96L << 20, (level, message) => { }))
+        {
+            cache.SetMemoryPressure(true);
+            cache.SeekStarted(true);
+            await ReadRange(cache, 600L * mib, mib, "middle");
+            cache.SeekStarted(true);
+            await ReadRange(cache, FileSize - 4096, 4096, "footer probe");
+            if (cache.PlayheadChunk != 600) throw new Exception("Footer displaced playback");
+            var start = (FileSize / mib - 24) * mib;
+            var elapsed = await ReadRange(cache, start, 24L * mib, "closing sequence");
+            Console.WriteLine("24 MiB tail in {0} ms, playhead {1}, target {2}", elapsed, cache.PlayheadChunk, start / mib);
+            if (cache.PlayheadChunk < start / mib) throw new Exception("Read-ahead abandoned tail playback");
+            cache.SeekStarted(true);
+            await ReadRange(cache, 0, 3 * mib, "restart");
+            if (cache.PlayheadChunk > 2) throw new Exception("Restart failed to move read-ahead");
+            cache.SeekStarted(true);
+            await ReadRange(cache, start - 12L * mib, 36L * mib, "continuous ending");
+            if (cache.PlayheadChunk < start / mib || cache.ChunksInMemory > 32)
+                throw new Exception("Pressure window lost continuous playback at the tail boundary");
         }
     }
 

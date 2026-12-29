@@ -68,6 +68,10 @@ The seek bar overlapped platform subtitles and the gradient made them hard to re
 
 With simulated 4K30 and 1080p60 modes, a 1080p60 source used to select 4K30. The display manager now prefers 1080p60 in that case and preserves 4K when the source needs it or a suitable rate is available. Tests include a refused 4K60 HDR request, a wide 3840×1080 source, and disabled matching. Xbox retained the Off setting after relaunch. Both Off and On completed a 29.97 fps sample at 2160p59.94. The default On setting was restored.
 
+## v0.2.71
+
+With a 32 MiB cache, a seek into the final 24 MiB of a simulated 128 GiB file left read-ahead at chunk 600. With COLD_MS=100 the read took 5,007 ms before the fix and 1,490–1,666 ms afterward. Run SeekBenchmark with --large --edges to check a footer split across two chunks, a seek into the ending, restart and continuous playback across the tail boundary. The 192 MiB dual-cursor run peaked at 32 MiB cached with no reads over 125 ms. These are local HTTP tests. The signed Xbox build played a separate five-second MP4 to completion.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

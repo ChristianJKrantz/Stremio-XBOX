@@ -76,6 +76,10 @@ With a 32 MiB cache, a seek into the final 24 MiB of a simulated 128 GiB file le
 
 Stream lookup, startup backoff and link refreshes now observe cancellation. SeekBenchmark --cancel alternates stalled headers and stalled bodies, checks that cancelling one reader leaves other readers active, verifies socket closure on disposal and opens a fresh source after cancelling a probe. Three local runs covered 1,152 reads in 48 sessions. Worst shutdown was 31 ms and stalled probes disconnected within 1 ms. On Xbox, Back during a delayed lookup returned an inactive player in 167 ms including remote control and state polling. The next five-second MP4 played to completion without a late error from the cancelled stream.
 
+## v0.2.73
+
+Each playback item now owns its subtitle fallback timer. Only unresolved downloads in the requested language can defer embedded captions. AudioChoiceTests covers duplicate results, mixed languages and a replacement player with the same track labels. Xbox loaded an English SRT while a second language was delayed and completed a five-second MP4. The embedded fallback and timer isolation were checked in desktop tests, not with this MP4.
+
 ## Remaining work
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.

@@ -136,11 +136,9 @@ namespace StremioXbox
         // and the app switches to the one in the file (timed to this exact release).
         private readonly Dictionary<string, int> _externalSubtitleOrder = new Dictionary<string, int>();
         private readonly Dictionary<string, string> _externalSubtitleLanguages = new Dictionary<string, string>();
-        private int _externalSubtitlesPending; // Added but not loaded (or failed) yet.
+        private PendingSubtitles _pendingSubtitles = new PendingSubtitles();
         private bool _embeddedSubtitleAllowed; // No downloaded subtitle in the language came in time.
-        private bool _subtitleWaiting;
         private bool _embeddedSwitchPending;   // A downloaded subtitle is on; switch to the file's once it's cached.
-        private int _subtitleGeneration;
         private volatile bool _audioDecided;  // The first audio choice is made (subtitles wait for it).
         private volatile bool _originalAudio; // A foreign title plays in its own language: English subtitles on.
         private string _audioLanguage;        // The first audio choice's language ("en"; null when unknown).
@@ -1274,9 +1272,7 @@ namespace StremioXbox
             _subtitleUserChoice = false;
             _subtitleAutoDone = false;
             _embeddedSubtitleAllowed = false;
-            _subtitleWaiting = false;
             _embeddedSwitchPending = false;
-            _subtitleGeneration++;
             _audioDecided = false;
             _originalAudio = false;
             _audioLanguage = null;
@@ -1935,6 +1931,7 @@ namespace StremioXbox
 
         private MediaPlaybackItem CreatePlaybackItem(PlayRequest request, MediaSource source, int audioIndex)
         {
+            _pendingSubtitles = new PendingSubtitles();
             if (_attachSubtitles)
             {
                 AddExternalSubtitles(source, request);
@@ -2766,7 +2763,6 @@ namespace StremioXbox
             }
             _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
-            _externalSubtitlesPending = 0;
             _starting = false;
             _reopening = false;
             _hasPlayed = false;
@@ -4085,8 +4081,7 @@ namespace StremioXbox
 
                 var embedded = BestEmbeddedSubtitle(tracks, language);
                 var cached = _cache?.CachedToEnd == true;
-                var expectExternal = _externalSubtitlesPending > 0 &&
-                    _externalSubtitleLanguages.Values.Any(code => LanguageMatches(code, language));
+                var expectExternal = _pendingSubtitles.HasLanguage(language, LanguageMatches);
                 if (external < 0 && embedded >= 0 && !cached && expectExternal && !_embeddedSubtitleAllowed)
                 {
                     WaitForExternalSubtitles(item); // Falls back to the one in the file after a while.
@@ -4124,20 +4119,20 @@ namespace StremioXbox
         // for the subtitle inside the file.
         private async void WaitForExternalSubtitles(MediaPlaybackItem item)
         {
-            if (_subtitleWaiting)
+            var pending = _pendingSubtitles;
+            if (pending.Waiting)
             {
                 return;
             }
 
-            _subtitleWaiting = true;
-            var generation = _subtitleGeneration;
+            pending.Waiting = true;
             await Task.Delay(TimeSpan.FromSeconds(12));
-            if (generation != _subtitleGeneration || _mediaPlayer?.Source != item)
+            if (pending != _pendingSubtitles || _mediaPlayer?.Source != item)
             {
                 return;
             }
 
-            _subtitleWaiting = false;
+            pending.Waiting = false;
             if (!_subtitleAutoDone && !_subtitleUserChoice)
             {
                 Log("info", "No downloaded subtitle in the language yet; using the one in the file");
@@ -4329,7 +4324,6 @@ namespace StremioXbox
         {
             _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
-            _externalSubtitlesPending = 0;
             var generation = ++_subtitleLoads;
             StopSubtitleDownloads();
             _subtitleStop = new CancellationTokenSource();
@@ -4348,7 +4342,7 @@ namespace StremioXbox
                 label = SubtitleKeys.DownloadLabel(label, _externalSubtitleLanguages);
                 _externalSubtitleOrder[label] = queue.Count;
                 _externalSubtitleLanguages[label] = subtitle.Language;
-                _externalSubtitlesPending++;
+                _pendingSubtitles.Add(label, subtitle.Language);
                 queue.Add(new KeyValuePair<SubtitleSource, Uri>(new SubtitleSource(subtitle.Url, subtitle.Language, label), uri));
             }
 
@@ -4426,17 +4420,7 @@ namespace StremioXbox
             var label = string.IsNullOrEmpty(subtitle.Label) ? subtitle.Language : subtitle.Label;
             if (data == null || data.Length == 0)
             {
-                if (_externalSubtitlesPending > 0)
-                {
-                    _externalSubtitlesPending--;
-                }
-
-                Log("warn", "Subtitle failed (" + label + "): download");
-                if (_mediaPlayer?.Source is MediaPlaybackItem item)
-                {
-                    AutoSelectSubtitles(item);
-                }
-
+                FinishSubtitle(label, generation, "download");
                 return;
             }
 
@@ -4460,55 +4444,45 @@ namespace StremioXbox
             }
             catch (Exception ex)
             {
-                if (_externalSubtitlesPending > 0)
-                {
-                    _externalSubtitlesPending--;
-                }
+                FinishSubtitle(label, generation, ex.Message);
+            }
+        }
 
-                Log("warn", "Subtitle skipped (" + label + "): " + ex.Message);
+        private void FinishSubtitle(string label, int generation, string error)
+        {
+            if (generation != _subtitleLoads || !_pendingSubtitles.Finish(label))
+            {
+                return;
+            }
+
+            if (error != null)
+            {
+                Log("warn", "Subtitle failed (" + label + "): " + error);
+            }
+
+            if (_mediaPlayer?.Source is MediaPlaybackItem current)
+            {
+                AutoSelectSubtitles(current);
+                RefreshSubtitleMenu(current);
             }
         }
 
         private void AddTimedText(MediaSource source, TimedTextSource timedText, string label, int generation)
         {
-                    timedText.Resolved += (sender, args) =>
+            timedText.Resolved += (sender, args) =>
+            {
+                var error = args.Error?.ErrorCode.ToString();
+                if (error == null)
+                {
+                    foreach (var track in args.Tracks)
                     {
-                        var failed = args.Error != null;
-                        var error = failed ? args.Error.ErrorCode.ToString() : null;
-                        if (!failed)
-                        {
-                            foreach (var track in args.Tracks)
-                            {
-                                track.Label = label;
-                            }
-                        }
+                        track.Label = label;
+                    }
+                }
 
-                        _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
-                        {
-                            if (generation != _subtitleLoads)
-                            {
-                                return;
-                            }
-
-                            if (_externalSubtitlesPending > 0)
-                            {
-                                _externalSubtitlesPending--;
-                            }
-
-                            if (failed)
-                            {
-                                Log("warn", "Subtitle failed (" + label + "): " + error);
-                            }
-
-                            // The last one in the language may have failed, or this one is the first to arrive.
-                            if (_mediaPlayer?.Source is MediaPlaybackItem current)
-                            {
-                                AutoSelectSubtitles(current);
-                                RefreshSubtitleMenu(current);
-                            }
-                        });
-                    };
-                    source.ExternalTimedTextSources.Add(timedText);
+                _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => FinishSubtitle(label, generation, error));
+            };
+            source.ExternalTimedTextSources.Add(timedText);
         }
 
         private static bool IsSubtitleTrack(TimedMetadataTrack track)

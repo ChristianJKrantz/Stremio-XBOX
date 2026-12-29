@@ -20,6 +20,22 @@ internal static class Program
             throw new Exception("Duplicate embedded captions did not retain their identities");
         }
 
+        var pending = new PendingSubtitles { Waiting = true };
+        pending.Add("French", "fr");
+        pending.Add("First", "en");
+        pending.Add("Second", "EN");
+        Func<string, string, bool> matches = (a, b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        if (!pending.Finish("First") || pending.Finish("First") || !pending.HasLanguage("en", matches))
+            throw new Exception("A duplicate result consumed another provider");
+        var fresh = new PendingSubtitles();
+        fresh.Add("Second", "en");
+        pending.Finish("Second");
+        if (pending.HasLanguage("en", matches) || !pending.HasLanguage("fr", matches))
+            throw new Exception("An unrelated language delayed embedded subtitles");
+        if (fresh.Waiting || !fresh.HasLanguage("en", matches))
+            throw new Exception("An old playback item changed the new subtitle wait");
+        Console.WriteLine("PASS independent caption waits, duplicate results and language fallback");
+
         var assigned = new Dictionary<string, string>();
         foreach (var label in new[] { "en (stream)", "en (stream #2)", "en (stream #3)" })
         {

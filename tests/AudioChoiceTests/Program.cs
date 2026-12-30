@@ -9,6 +9,38 @@ internal static class Program
 
     private static int Main()
     {
+        var modes = new[] { 0, 2, 3 };
+        int writes = 0;
+        Action<int, int> switchTrack = (target, failAt) =>
+            SubtitleSwitch.Apply(3, target, i => i != 2, i => modes[i], (i, mode) =>
+            {
+                modes[i] = mode;
+                if (++writes == failAt) throw new InvalidOperationException("Rejected");
+            }, 0, 1, ex => { throw ex; });
+
+        foreach (var target in new[] { 3, 2, -2, -1, 0 })
+        {
+            writes = 0;
+            try
+            {
+                switchTrack(target, target == -1 ? 1 : 2);
+                throw new Exception("Expected a failed caption change");
+            }
+            catch (InvalidOperationException)
+            {
+                if (modes[0] != 0 || modes[1] != 2 || modes[2] != 3 ||
+                    ((target < -1 || target >= 2) && writes != 0))
+                    throw new Exception("Failed caption change lost the active track");
+            }
+        }
+        switchTrack(0, -1);
+        if (modes[0] != 1 || modes[1] != 0 || modes[2] != 3) throw new Exception("Caption selection failed");
+        writes = 0;
+        switchTrack(0, -1);
+        if (writes != 0) throw new Exception("Unchanged captions were reset");
+        switchTrack(-1, -1);
+        if (modes[0] != 0 || modes[2] != 3) throw new Exception("Disabling captions failed");
+
         var before = new SubtitleKeys();
         var first = before.Next("English");
         before.Next("French");

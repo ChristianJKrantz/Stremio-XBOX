@@ -1,7 +1,55 @@
+using System;
 using System.Collections.Generic;
 
 namespace StremioXbox.Core
 {
+    internal static class SubtitleSwitch
+    {
+        // Snapshot before the first write. A failed platform call may already have changed its track.
+        public static void Apply<T>(int count, int target, Func<int, bool> isCaption,
+            Func<int, T> read, Action<int, T> write, T disabled, T presented, Action<Exception> rollbackError)
+        {
+            if (target < -1 || target >= count || (target >= 0 && !isCaption(target)))
+                throw new InvalidOperationException("Subtitle track is no longer available");
+
+            var changes = new List<KeyValuePair<int, T>>();
+            // Turn the old track off first for platforms that only allow one active subtitle.
+            for (int i = 0; i < count; i++)
+            {
+                if (i == target || !isCaption(i)) continue;
+                var mode = read(i);
+                if (!EqualityComparer<T>.Default.Equals(mode, disabled))
+                    changes.Add(new KeyValuePair<int, T>(i, mode));
+            }
+            if (target >= 0)
+            {
+                var mode = read(target);
+                if (!EqualityComparer<T>.Default.Equals(mode, presented))
+                    changes.Add(new KeyValuePair<int, T>(target, mode));
+            }
+
+            int current = 0;
+            try
+            {
+                for (; current < changes.Count; current++)
+                {
+                    int i = changes[current].Key;
+                    write(i, i == target ? presented : disabled);
+                }
+            }
+            catch
+            {
+                for (; current >= 0; current--)
+                {
+                    var change = changes[current];
+                    try { write(change.Key, change.Value); }
+                    catch (Exception ex) { rollbackError(ex); }
+                }
+                throw;
+            }
+        }
+    }
+
     // Each playback item owns its pending downloads and its own fallback timer.
     internal sealed class PendingSubtitles
     {

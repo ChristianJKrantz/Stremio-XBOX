@@ -246,6 +246,8 @@ namespace StremioXbox.Core
 
             CancelDownloads(stale);
             Wake();
+            _log("info", "Cache budget changed: " + (budget == 0 ? "normal" : budget + " MiB") +
+                ", completed chunks " + ChunksInMemory);
         }
 
         /// <summary>Gets the chunk the read-ahead window starts at (where the player last read).</summary>

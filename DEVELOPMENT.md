@@ -219,7 +219,15 @@ The capped AAC test also compared pausing before the last seek, waiting 12 secon
 
 Two further capped runs on v0.2.88 paused before seeking to 4:10. With five seconds of additional waiting after the seek, 37 MiB was ready shortly before resuming and playback ended normally. With no additional wait, the buffer was empty shortly after resuming and decoder time reached 5:15 before MediaEnded. The former run held 993 completed chunks near the end and the latter held 160. These single runs do not isolate memory trimming from the effect of extra buffering.
 
+## v0.2.90
+
+Subtitle changes now validate the target, skip unchanged modes and attempt to restore the previous presentation modes if a platform write fails. Automatic selection and restoration only record success after the switch succeeds. Desktop checks include a setter throwing after mutation, invalid targets and unrelated metadata. The Xbox menu followed downloaded captions through Off, embedded, downloaded and embedded again. All 80 shell checks passed.
+
+The private 0.2.89 trial limited read-ahead to 384 MiB on a 96 Mbps link with a 104 Mbps 4K MKV. Playback advanced one second past the 180, 35 and 250 second targets in 4.0, 1.9 and 3.2 seconds. Memory pressure still reduced 609 completed chunks to 160 at 4:49. Playback ended about 16 seconds late. Keep the 768 MiB ceiling and log budget transitions. This trial did not isolate memory pressure from network starvation.
+
 ## Remaining work
+
+- Compare the same MKV seek sequence with extra bandwidth only after the last jump. Check end timing against cache transitions.
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 

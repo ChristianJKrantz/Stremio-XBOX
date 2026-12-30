@@ -4002,29 +4002,17 @@ namespace StremioXbox
         }
 
         // index -1 turns subtitles off.
-        private void SelectSubtitle(MediaPlaybackItem item, int index, bool byUser)
+        private bool SelectSubtitle(MediaPlaybackItem item, int index, bool byUser)
         {
             try
             {
                 var tracks = item.TimedMetadataTracks;
-                for (var i = 0; i < tracks.Count; i++)
-                {
-                    if (i != index && IsSubtitleTrack(tracks[i]))
-                    {
-                        var before = tracks.GetPresentationMode((uint)i);
-                        if (before != TimedMetadataTrackPresentationMode.Disabled && !byUser)
-                        {
-                            Log("info", "Subtitle track was on before the app's choice: " + DescribeSubtitle(tracks[i]) + " (" + before + "); turning it off");
-                        }
-
-                        tracks.SetPresentationMode((uint)i, TimedMetadataTrackPresentationMode.Disabled);
-                    }
-                }
-
-                if (index >= 0)
-                {
-                    tracks.SetPresentationMode((uint)index, TimedMetadataTrackPresentationMode.PlatformPresented);
-                }
+                if (_mediaPlayer?.Source != item) return false;
+                SubtitleSwitch.Apply(tracks.Count, index, i => IsSubtitleTrack(tracks[i]),
+                    i => tracks.GetPresentationMode((uint)i),
+                    (i, mode) => tracks.SetPresentationMode((uint)i, mode),
+                    TimedMetadataTrackPresentationMode.Disabled, TimedMetadataTrackPresentationMode.PlatformPresented,
+                    ex => Log("warn", "Subtitle rollback failed: " + ex.Message));
 
                 SetCaptionLayout(index >= 0);
                 if (byUser)
@@ -4035,11 +4023,13 @@ namespace StremioXbox
                 }
 
                 Log("info", (byUser ? "Subtitles: " : "Subtitles (Stremio's language setting): ") + (index >= 0 ? DescribeSubtitle(tracks[index]) : "off"));
+                return true;
             }
             catch (Exception ex)
             {
                 _osdMessage = "Subtitle switch failed";
                 Log("warn", "Subtitle switch failed: " + ex.Message);
+                return false;
             }
         }
 
@@ -4054,11 +4044,8 @@ namespace StremioXbox
                 // After an audio switch: the subtitle that was on (external ones resolve one by one).
                 if (_restoreSubtitle.Length == 0)
                 {
-                    _restoreSubtitle = null;
-                    if (_subtitleUserChoice)
-                    {
-                        SelectSubtitle(item, -1, false);
-                    }
+                    if (!_subtitleUserChoice || SelectSubtitle(item, -1, false))
+                        _restoreSubtitle = null;
                     return;
                 }
 
@@ -4068,8 +4055,7 @@ namespace StremioXbox
                 {
                     if (IsSubtitleTrack(all[i]) && keys.Next(DescribeSubtitle(all[i])) == _restoreSubtitle)
                     {
-                        _restoreSubtitle = null;
-                        SelectSubtitle(item, i, false);
+                        if (SelectSubtitle(item, i, false)) _restoreSubtitle = null;
                         return;
                     }
                 }
@@ -4127,8 +4113,8 @@ namespace StremioXbox
                 var pick = embedded >= 0 && (cached || external < 0) ? embedded : external;
                 if (pick >= 0)
                 {
+                    if (!SelectSubtitle(item, pick, false)) return;
                     _subtitleAutoDone = true;
-                    SelectSubtitle(item, pick, false);
                     _embeddedSwitchPending = pick == external && embedded >= 0;
                     Log("info", "Subtitles chosen: " + DescribeSubtitle(tracks[pick]) + (pick == embedded
                         ? (cached ? " (in the file, already in memory)" : " (in the file; no downloaded one in this language)")
@@ -4207,7 +4193,7 @@ namespace StremioXbox
                 var embedded = BestEmbeddedSubtitle(item.TimedMetadataTracks, language);
                 if (embedded >= 0)
                 {
-                    SelectSubtitle(item, embedded, false);
+                    if (!SelectSubtitle(item, embedded, false)) return;
                     RefreshSubtitleMenu(item);
                     Log("info", "Subtitles switched to the one in the file: " + DescribeSubtitle(item.TimedMetadataTracks[embedded]) +
                         " (the rest of the file is in memory)");

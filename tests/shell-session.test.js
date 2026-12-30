@@ -340,10 +340,38 @@ async function openPlayer() {
     const ended = { type: 'player', event: 'ended', session: finalEpisode.session };
     send(ended);
     send(ended);
+    const delayed = { type: 'player', event: 'progress', session: finalEpisode.session,
+        time: 12000, duration: 2900000, paused: true };
+    send(delayed);
+    check('I queued progress cannot overwrite a completed episode', actions().join() === 'Player.Ended', actions());
     await waitFor(() => postsOf('playerIdle').length, 4500);
     check('I stalled next state releases loading and unloads once', postsOf('playerIdle').length === 1 &&
         actions().join() === 'Player.Ended,Unload', actions());
     core.getState = savedGetState;
+
+    posts = [];
+    // Hold the page fallback until another request has opened the exact same stream.
+    const schedule = sandbox.setTimeout;
+    let previousCleanup;
+    sandbox.setTimeout = function (callback, delay, ...args) {
+        if (delay === 1200) {
+            previousCleanup = callback;
+            return;
+        }
+        return schedule(callback, delay, ...args);
+    };
+    await openPlayer();
+    const leaving = await waitFor(() => postsOf('play')[0], 2500);
+    sandbox.setTimeout = schedule;
+    coreLog = [];
+    const previousRoute = location.hash;
+    send({ type: 'player', event: 'next', session: leaving.session, time: 2800000, duration: 2900000 });
+    send({ ...delayed, session: leaving.session });
+    send({ ...delayed, session: leaving.session, event: 'stopped' });
+    await sleep(100);
+    check('I stop during next cancels navigation and keeps the final position',
+        location.hash === previousRoute && actions().join() === 'Player.TimeChanged,Unload' &&
+        coreLog[0].action.args.args.time === 2800000, actions());
 
     // G: one controller input. The page sees no gamepad, and connect events never reach Stremio.
     check('G page sees no gamepad', sandbox.navigator.getGamepads().length === 0, sandbox.navigator.getGamepads());
@@ -394,8 +422,11 @@ async function openPlayer() {
     };
     posts = [];
     await openPlayer();
+    const replayRoute = location.hash;
+    previousCleanup();
+    check('J old page cleanup leaves a same-stream retry alone', location.hash === replayRoute, location.hash);
     const recovered = await waitFor(function () { return postsOf('play')[0]; }, 6500);
-    check('J stalled subtitle body aborted', aborted);
+    check('J stalled subtitle body aborted', aborted, [location.hash, posts.map(p => p.text || p.type), actions()]);
     check('J playback continues after subtitle timeout', !!recovered);
     if (recovered) { send({ type: 'player', event: 'stopped', session: recovered.session }); }
 

@@ -1817,7 +1817,7 @@
         s.next = initial || null;
         s.intro = introKey(intro);
         s.timer = setInterval(function () {
-            if (s !== session) {
+            if (s !== session || s.finishing) {
                 clearInterval(s.timer);
                 return;
             }
@@ -1948,10 +1948,12 @@
         }
         switch (message.event) {
             case 'progress':
-                if (s) { reportTime(s, message); }
+                // Ended and Next already supplied the final position. Queued native events
+                // can still arrive while the next episode lookup keeps this session alive.
+                if (s && !s.finishing) { reportTime(s, message); }
                 break;
             case 'stopped':
-                if (s) { endSession(s, message); }
+                if (s) { endSession(s, s.finishing ? null : message); }
                 break;
             case 'cancel':
             case 'failed':
@@ -2023,7 +2025,10 @@
     // once the step back has settled; if the page is still on this stream's player page, go back to where
     // the viewer came from instead.
     function leaveWebPlayer(stream, why) {
+        var owner = session;
         setTimeout(function () {
+            // The same URL may already belong to a retry after a stop or failure.
+            if (session !== owner) { return; }
             var still = /^#\/player\/([^/?]+)/.exec(location.hash);
             if (!still || still[1] !== stream) {
                 return;

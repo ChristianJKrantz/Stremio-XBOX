@@ -271,6 +271,12 @@ On Xbox, two interrupted seeks into a 40-second synthetic MKV showed Buffering a
 
 Tests covered clock movement, timer wrap, paused and playing seeks, and clearing waiting readers across 384 cancelled reads in 16 sessions. All 80 shell checks passed.
 
+## v0.2.97
+
+After Ended or Next, the current session stays alive briefly while the shell checks the next episode. Queued progress and stop events no longer overwrite the final position during this lookup. Stop still cancels navigation. The delayed history fallback now checks its owning session before leaving a player URL, so it cannot redirect a retry of the same stream.
+
+The isolated shell tests reproduced a late TimeChanged after Ended, a stale stop position after Next, and an old history callback interrupting the next subtitle request before it started. All 83 checks passed twice after the fix. On Xbox the same unlinked 12-second clip returned to Home four times after cancellation while opening, stop at 0:01, seek to 0:11 and end, and uninterrupted playback. These checks did not write to a signed-in library.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

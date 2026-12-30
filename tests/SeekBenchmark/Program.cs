@@ -104,6 +104,35 @@ internal static class Program
             return;
         }
 
+        if (Array.IndexOf(args, "--views") >= 0)
+        {
+            using (var source = new HttpChunkCache(url, new Uri(url), FileSize, 2, 32L << 20, (level, text) => { }))
+            using (var stream = new BufferedHttpStream(source, 4096))
+            {
+                var samples = (System.Collections.IDictionary)typeof(HttpChunkCache)
+                    .GetField("_views", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    .GetValue(source);
+                for (var i = 0; i < 10000; i++)
+                {
+                    using (var clone = stream.CloneStream())
+                    {
+                        if (clone.Position != 0) throw new Exception("Unexpected clone position");
+                        clone.Seek(512);
+                    }
+                }
+                if (stream.Position != 4096 || samples.Count != 0) throw new Exception("Unused views retained");
+                var id = source.RegisterView("sample", 0, 0);
+                var seq = source.ReadStarted(id, 0);
+                source.TakeViewSummary();
+                source.ReadFinished(seq, id, 0, 4096, 35);
+                var summary = source.TakeViewSummary();
+                if (!summary.Contains("v" + id + " 1 reads") || !summary.Contains("waits 1") ||
+                    samples.Count != 0 || source.TakeViewSummary().Contains(" reads"))
+                    throw new Exception("Read spanning samples lost or counted twice");
+                Console.WriteLine("PASS 10000 independent clones, no retained samples, late read counted once");
+            }
+            return;
+        }
         if (Array.IndexOf(args, "--allocations") >= 0)
         {
             using (var growing = new HttpChunkCache(url, new Uri(url), FileSize, 6, 256L << 20, (level, text) => { }))
@@ -442,6 +471,23 @@ internal static class Program
 
     private static async Task VerifyMemoryPressure(string url)
     {
+        const ulong unit = 1UL << 20;
+        using (var large = new HttpChunkCache(url, new Uri(url), FileSize, 6, 256L << 20, (level, text) => { }))
+        {
+            await WaitForBuffer(large, 170L << 20);
+            await ReadRange(large, 0, 4096, "video");
+            await ReadRange(large, 65L << 20, 4096, "second cursor");
+            large.UpdateMemoryBudget(2700 * unit, 3328 * unit, false);
+            if (large.ChunksInMemory > 160 || large.BufferedAheadBytes < (100L << 20))
+                throw new Exception("Early trim discarded the second cursor");
+            large.UpdateMemoryBudget(2900 * unit, 3328 * unit, false);
+            if (large.ChunksInMemory > 32) throw new Exception("Low headroom did not trigger tight budget");
+            large.UpdateMemoryBudget(2400 * unit, 3328 * unit, false);
+            if (large.AheadBytes > (32L << 20)) throw new Exception("Partial recovery grew the window");
+            large.UpdateMemoryBudget(1700 * unit, 3328 * unit, false);
+            if (large.AheadBytes != (256L << 20)) throw new Exception("Normal window not restored");
+            Console.WriteLine("PASS two cursors 65 MiB apart, staged trim and recovery");
+        }
         const long normalAhead = 96L << 20;
         using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 4, normalAhead, (level, text) => { }))
         {

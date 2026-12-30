@@ -169,6 +169,20 @@ A separate 128 GiB simulation at LIMIT=3, COLD_MS=300 and MBPS=9 verified 960 Mi
 
 The signed Series X build advanced one second beyond 180, 35 and 250 seconds in 4.04, 2.84 and 3.66 seconds including remote polling. Status samples showed 8, 8 and 5 partial chunks. App memory was 2,381 MiB at 4:30. One five-second interval advanced 4.4 seconds. Playback ended normally with no rebuffer event or error. Throughput exceeded the earlier run, so this does not isolate the cause of the intermittent end delay.
 
+## v0.2.84
+
+To reproduce the end delay, cap the aggregate HTTP body rate at 12,000,000 bytes/s across all connections. Start the five-minute 104 Mbps fixture with normal settings. At 45 seconds seek to 180, 35 and 250 seconds, waiting for the position to advance by a second and then six more seconds between jumps. Keep the final segment playing until MediaEnded.
+
+The v0.2.83 baseline advanced past those targets in 3.89, 2.06 and 3.89 seconds. Memory pressure near 4:36 cut the cache to 32 MiB while reads were about 65 MiB apart. The read-ahead position jumped repeatedly between the two readers. The final 50 seconds took about 86 seconds including a hold at 4:58 for at least 15 seconds. Eleven five-second intervals triggered pace warnings. No buffering event fired.
+
+Large caches now shrink in stages. A regression test keeps both readers buffered through an early trim, applies a tighter budget and checks full recovery. The 32 MiB limit still applies in the background, on a system warning or when trimming with less than 512 MiB free.
+
+Read statistics now retain only views with completed reads in the current reporting interval. The new `--views` check failed on v0.2.83 and passed on the candidate with 10,000 independent stream clones and a read crossing the interval boundary.
+
+The v0.2.84 repeat reached the same targets in 3.90, 2.05 and 3.86 seconds. Both builds reported 909 MiB transferred after the second jump and 1,251 MiB at 4:32. The candidate kept 160 completed chunks at 4:59. The final segment took about 72 seconds with six pace warnings. Server bytes fell from 1,807,919,503 to 1,667,410,319, while requests increased from 799 to 873. The final hold lasted about 16 seconds with all remaining bytes cached and no downloads pending. The staged trim helped the preceding slowdown in this comparison. It did not resolve the final hold.
+
+On a separate 40-second 4K fixture, the LAN server stopped sending video bytes for 13 seconds after 256 MiB. Six workers reported 10-second timeouts. Playback slowed, recovered without manual input and reached MediaEnded after 47 seconds of wall time.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.

@@ -38,7 +38,7 @@ namespace StremioXbox.Core
         // MKV keeps its seek index (cues) near the end; the header is in the first chunk. Both stay cached.
         private const int PinnedTailChunks = 32; // 32 MB: the MKV index (cues) the player reads at the end.
         private const int PressureBudget = 32;
-        private const int PressureWindow = PressureBudget - 4; // Leave space for the index and secondary reads.
+        private const int ReducedBudget = 160; // Keep two nearby decoder positions in the same window.
         private const int MaxAttempts = 4;
 
         // A connection that delivers nothing for this long is cut and the chunk retried.
@@ -57,7 +57,8 @@ namespace StremioXbox.Core
         private readonly long _chunkCount;
         private readonly long _aheadChunks;
         private readonly long _normalAheadBytes;
-        private volatile bool _memoryPressure;
+        private volatile int _trimBudget; // Zero uses the normal per-stream budget.
+        private bool TightWindow => _trimBudget == PressureBudget;
         private readonly long _behindChunks;
         private int _connections; // Read-ahead connections; AddConnections raises it up to _connectionCeiling.
         private int _connectionCeiling = MaxConnections; // Lowered when the server says too many.
@@ -191,33 +192,49 @@ namespace StremioXbox.Core
             return added;
         }
 
-        public long AheadBytes => _memoryPressure ? Math.Min(_normalAheadBytes, PressureWindow * ChunkSize) : _normalAheadBytes;
+        private long WindowBytes(int budget) => budget == 0 ? _normalAheadBytes :
+            Math.Min(_normalAheadBytes, (budget - 4L) * ChunkSize);
+
+        public long AheadBytes => WindowBytes(_trimBudget);
 
         // Inclusive last chunk for both initial scheduling and multi-chunk range expansion.
-        private long ReadAheadEnd => _playheadChunk + (_memoryPressure ? Math.Min(_aheadChunks, PressureWindow - 1) : _aheadChunks);
+        private long ReadAheadEnd => _playheadChunk + (_trimBudget == 0 ? _aheadChunks : Math.Min(_aheadChunks, _trimBudget - 5));
 
         // Rebuilding the full window immediately after a High -> Medium notification
         // can exhaust the decoder's remaining headroom on the next seek.
         internal void UpdateMemoryBudget(ulong used, ulong limit, bool forceTrim)
         {
-            var threshold = _memoryPressure ? 0.60 : 0.80;
-            SetMemoryPressure(forceTrim || (limit > 0 && used >= limit * threshold));
+            var current = _trimBudget;
+            var threshold = current == 0 ? 0.80 : 0.60;
+            if (!forceTrim && (limit == 0 || used < limit * threshold))
+            {
+                ApplyBudget(0);
+                return;
+            }
+
+            // The two decoder positions can be over 64 MiB apart after a seek.
+            // Keep both until free memory falls below 512 MiB or Windows requests a trim.
+            var moderate = !forceTrim && current != PressureBudget && _aheadChunks >= ReducedBudget &&
+                limit > used && limit - used >= (512UL << 20);
+            ApplyBudget(moderate ? ReducedBudget : PressureBudget);
         }
 
         /// <summary>Release speculative storage while the system has a lower memory budget.</summary>
-        public void SetMemoryPressure(bool constrained)
+        public void SetMemoryPressure(bool constrained) => ApplyBudget(constrained ? PressureBudget : 0);
+
+        private void ApplyBudget(int budget)
         {
             List<CancellationTokenSource> stale = null;
             lock (_lock)
             {
-                if (_disposed || constrained == _memoryPressure)
+                if (_disposed || budget == _trimBudget)
                 {
                     return;
                 }
 
-                _memoryPressure = constrained;
+                _trimBudget = budget;
                 _secondaryEnd = _secondaryNext = -1;
-                if (constrained)
+                if (budget != 0)
                 {
                     _pool.Clear();
                     stale = TakeStaleDownloadsLocked(trimming: true);
@@ -449,7 +466,7 @@ namespace StremioXbox.Core
                     {
                         // A slow, independent reader can sit outside the pressure window.
                         // Confirm contiguous reads before reserving its next MiB.
-                        if (_memoryPressure && !_holdReadAhead && index > 0 && index < _chunkCount - PinnedTailChunks &&
+                        if (TightWindow && !_holdReadAhead && index > 0 && index < _chunkCount - PinnedTailChunks &&
                             (index < _playheadChunk || index > ReadAheadEnd))
                         {
                             if (_secondaryEnd == position && offset >= ChunkSize / 2 && _secondaryNext != index + 1)
@@ -533,11 +550,6 @@ namespace StremioXbox.Core
         internal int RegisterView(string origin, ulong position, int parent)
         {
             var id = Interlocked.Increment(ref _viewCount);
-            lock (_views)
-            {
-                _views[id] = new ViewStats();
-            }
-
             LogViewEvent(string.Format("Stream view {0} created by {1} at {2} MB{3}", id, origin, position >> 20, parent > 0 ? " (from view " + parent + ")" : string.Empty));
             return id;
         }
@@ -590,9 +602,11 @@ namespace StremioXbox.Core
             lock (_views)
             {
                 _inFlightReads.Remove(seq);
+                // A read can finish after its view closes or a reporting interval ends.
+                // Retain only views that contributed to the current sample.
                 if (!_views.TryGetValue(view, out var stats))
                 {
-                    return;
+                    _views[view] = stats = new ViewStats();
                 }
 
                 stats.Reads++;
@@ -624,16 +638,11 @@ namespace StremioXbox.Core
                 foreach (var pair in _views)
                 {
                     var stats = pair.Value;
-                    if (stats.Reads == 0)
-                    {
-                        continue;
-                    }
-
                     text.AppendFormat(" v{0} {1} reads {2} MB at {3}-{4} MB, waits {5} ({6} ms total, max {7}{8});",
                         pair.Key, stats.Reads, stats.Bytes >> 20, stats.MinPosition >> 20, stats.MaxPosition >> 20, stats.Waits, stats.WaitMs, stats.MaxWaitMs,
                         stats.Waits > 0 ? string.Format(", at {0}..{1} MB from the playhead", stats.WaitAheadMin >> 20, stats.WaitAheadMax >> 20) : string.Empty);
-                    pair.Value.Reset();
                 }
+                _views.Clear();
 
                 text.AppendFormat(" in flight max {0}, overlapped {1}, behind a pending read {2}", _maxInFlight, _overlapped, _behindBlocked);
                 _maxInFlight = _inFlightReads.Count;
@@ -655,19 +664,6 @@ namespace StremioXbox.Core
             public int MaxWaitMs;
             public long WaitAheadMin = long.MaxValue;
             public long WaitAheadMax = long.MinValue;
-
-            public void Reset()
-            {
-                Reads = 0;
-                Bytes = 0;
-                MinPosition = long.MaxValue;
-                MaxPosition = 0;
-                Waits = 0;
-                WaitMs = 0;
-                MaxWaitMs = 0;
-                WaitAheadMin = long.MaxValue;
-                WaitAheadMax = long.MinValue;
-            }
         }
 
         public void Dispose()
@@ -773,7 +769,7 @@ namespace StremioXbox.Core
 
             // At high bitrates three seconds of sequential reads can span more than
             // the pressure window. Keep most of that window ahead of the decoder.
-            if (_memoryPressure)
+            if (TightWindow)
             {
                 trailing = _pressureStart;
             }
@@ -784,7 +780,7 @@ namespace StremioXbox.Core
                 _log("info", "Read-ahead window moved: chunk " + _playheadChunk + " -> " + trailing);
             }
 
-            if (_memoryPressure && _connectionCeiling == 2 && trailing != _playheadChunk) Wake();
+            if (TightWindow && _connectionCeiling == 2 && trailing != _playheadChunk) Wake();
             _playheadChunk = trailing;
             if (_holdReadAhead && jumped && trailing > 16)
             {
@@ -874,7 +870,7 @@ namespace StremioXbox.Core
         // the least recently used chunks outside the window go first.
         private void EvictLocked()
         {
-            var budget = _memoryPressure ? PressureBudget : _aheadChunks + _behindChunks + PinnedTailChunks + 1 + 128;
+            var budget = _trimBudget != 0 ? _trimBudget : _aheadChunks + _behindChunks + PinnedTailChunks + 1 + 128;
             var held = 0;
             foreach (var chunk in _chunks.Values)
             {
@@ -889,13 +885,13 @@ namespace StremioXbox.Core
                 return;
             }
 
-            var low = _memoryPressure ? _playheadChunk : _playheadChunk - _behindChunks;
+            var low = _trimBudget != 0 ? _playheadChunk : _playheadChunk - _behindChunks;
             var high = ReadAheadEnd;
             var candidates = new List<Chunk>();
             foreach (var chunk in _chunks.Values)
             {
-                var pinned = !_memoryPressure && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
-                if (_memoryPressure && chunk.Index == _secondaryNext && _recentReads.ContainsKey(chunk.Index - 1))
+                var pinned = _trimBudget == 0 && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
+                if (TightWindow && chunk.Index == _secondaryNext && _recentReads.ContainsKey(chunk.Index - 1))
                 {
                     continue;
                 }
@@ -913,7 +909,7 @@ namespace StremioXbox.Core
                     break;
                 }
 
-                if (!_memoryPressure)
+                if (_trimBudget == 0)
                 {
                     _pool.Push(chunk.Data);
                 }
@@ -978,7 +974,7 @@ namespace StremioXbox.Core
                 }
             }
 
-            if (_memoryPressure && !_holdReadAhead && _secondaryNext >= 0 &&
+            if (TightWindow && !_holdReadAhead && _secondaryNext >= 0 &&
                 _recentReads.ContainsKey(_secondaryNext - 1) &&
                 FirstMissingLocked(_secondaryNext, _secondaryNext) >= 0)
             {
@@ -987,7 +983,7 @@ namespace StremioXbox.Core
 
             // Leave a small gap at the far edge until one useful range fits.
             // Decoder waits, secondary reads and the final range bypass this rule.
-            if (_memoryPressure && _connectionCeiling == 2 && near != _secondaryNext &&
+            if (TightWindow && _connectionCeiling == 2 && near != _secondaryNext &&
                 near >= _playheadChunk + 20 && last < _chunkCount - 1 && last - near + 1 < 7 &&
                 _recentReads.TryGetValue(_lastReadChunk, out var readAt) &&
                 unchecked((uint)(Environment.TickCount - readAt)) < 1000)
@@ -1393,7 +1389,7 @@ namespace StremioXbox.Core
                         var chunk = run[i];
                         chunk.Downloading = false;
                         chunk.Cancel = null;
-                        if (chunk.Partial != null && !_memoryPressure && !_disposed)
+                        if (chunk.Partial != null && _trimBudget == 0 && !_disposed)
                         {
                             _pool.Push(chunk.Partial);
                         }

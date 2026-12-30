@@ -113,7 +113,7 @@ The player may read two parts of a video at once, for example when fetching an i
 - The app starts with six read-ahead connections by default and can increase to eight. A separate worker handles urgent reads. When the server limits concurrency, the app counts that worker toward the small connection pool and lets it help refill a low buffer.
 - Requests cover up to 16 MiB. After a seek, the cache prioritizes the new position and cancels obsolete downloads.
 - When the server returns HTTP 429, the player pauses requests and reduces concurrency. It also limits how often it refreshes a stalled link.
-- The normal read-ahead budget depends on available memory. Under memory pressure the cache targets 32 MiB of completed chunks.
+- The read-ahead budget depends on available memory. At 80% app memory usage, large caches shrink to 160 MiB when at least 512 MiB remains available. A system warning, background playback state or tighter memory budget reduces the cache to 32 MiB. The full window returns below 60% usage.
 
 File size alone doesn't predict smooth playback. Peak bitrate, network latency and server limits all matter. Turn on **Playback statistics** in the Xbox app settings to check the buffer during playback. When the decoder reads two positions, the gauge shows the smaller reserve of data available ahead of those reads. The seek bar estimates time using the file's average bitrate, so it can change quickly in demanding scenes.
 

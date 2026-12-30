@@ -486,6 +486,53 @@ async function openPlayer() {
         sample.subtitles.map(function (sub) { return sub.url.split('/').pop(); }).join() === 'a.srt,b.srt,c.srt', sample);
     if (sample) { send({ type: 'player', event: 'stopped', session: sample.session }); }
 
+    // Core settings can be newer than the cached profile. Keep preferred and English
+    // tracks even when more than 20 other languages arrive first.
+    const beforeLanguage = core.getState;
+    core.getState = model => model === 'ctx'
+        ? Promise.resolve({ profile: { settings: { subtitlesLanguage: 'fra' } } }) : beforeLanguage(model);
+    sandbox.localStorage.getItem = () => JSON.stringify({ settings: { subtitlesLanguage: 'deu' } });
+    const languages = 'de es da it zh ru no sv ja nl fi el ar he cs tr hi ko ro pl fr_CA FR fre fra en-US ENG English en'.split(' ');
+    const many = await encodeStream({ url: 'https://example.org/many.mp4',
+        subtitles: languages.map((lang, i) => ({ lang, url: 'https://example.org/' + i + '.srt' })) });
+    posts = [];
+    sandbox.history.pushState(null, '', '#/player/' + many);
+    const ranked = await waitFor(() => postsOf('play')[0], 2500);
+    const sorted = ranked && ranked.subtitles.map(sub => Number(sub.url.split('/').pop().split('.')[0]));
+    check('K prioritize live language preference and English before limiting tracks',
+        sorted && sorted.length === 20 && sorted.slice(0, 6).join() === '20,21,22,24,25,26', sorted);
+    check('K equivalent tags share a three-track allowance',
+        sorted && sorted.filter(i => i >= 20).length === 6, sorted);
+    if (ranked) { send({ type: 'player', event: 'stopped', session: ranked.session }); }
+    posts = [];
+    core.getState = model => model === 'ctx'
+        ? Promise.resolve({ profile: { settings: { subtitlesLanguage: 'pob' } } }) : beforeLanguage(model);
+    const regional = await encodeStream({ url: 'https://example.org/region.mp4',
+        subtitles: ['por', 'pt-PT', 'pt', 'pt_BR', 'pob'].map((lang, i) => ({ lang, url: 'https://example.org/' + i })) });
+    sandbox.history.pushState(null, '', '#/player/' + regional);
+    const brazilian = await waitFor(() => postsOf('play')[0], 2500);
+    check('K explicit regional preference precedes base language fallbacks', brazilian &&
+        brazilian.subtitles.map(sub => sub.lang).join() === 'pt_BR,pob,por', brazilian);
+    if (brazilian) { send({ type: 'player', event: 'stopped', session: brazilian.session }); }
+    core.getState = beforeLanguage;
+
+    sandbox.localStorage.getItem = () => JSON.stringify({ addons: [
+        { transportUrl: 'https://bad.example/manifest.json', manifest: { resources: ['subtitles'], types: {} } },
+        { transportUrl: 'https://bad2.example/manifest.json', manifest: { resources: ['subtitles'], idPrefixes: 'tt' } },
+        { transportUrl: 'https://good.example/manifest.json', manifest: { resources: ['subtitles'] } }
+    ] });
+    sandbox.fetch = url => Promise.resolve({ ok: true, json: () => ({ subtitles: [
+        { url: 'https://example.org/good.srt', lang: 'eng' },
+        { url: 'https://example.org/unknown.srt', lang: { toString: false } }
+    ] }) });
+    posts = [];
+    await openPlayer();
+    const resilient = await waitFor(() => postsOf('play')[0], 2500);
+    check('K malformed manifests and tags cannot block a working provider',
+        resilient && resilient.subtitles.some(sub => sub.url.endsWith('/good.srt')), posts.map(p => p.type));
+    if (resilient) { send({ type: 'player', event: 'stopped', session: resilient.session }); }
+    else if (postsOf('preparing')[0]) { send({ type: 'player', event: 'cancel', session: postsOf('preparing')[0].session }); }
+
     // A never-settled Load dispatch must not strand the native preparation screen.
     sandbox.localStorage.getItem = () => null;
     sandbox.fetch = () => Promise.reject(new Error('offline'));

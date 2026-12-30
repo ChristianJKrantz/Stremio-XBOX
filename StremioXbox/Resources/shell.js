@@ -1516,8 +1516,9 @@
             }
             var types = (typeof resource === 'object' && resource.types) || manifest.types || [];
             var prefixes = (typeof resource === 'object' && resource.idPrefixes) || manifest.idPrefixes;
+            if (!Array.isArray(types) || (prefixes && !Array.isArray(prefixes))) { return false; }
             var typeOk = types.length === 0 || types.indexOf(type) !== -1;
-            var idOk = !prefixes || prefixes.length === 0 || prefixes.some(function (prefix) { return id.indexOf(prefix) === 0; });
+            var idOk = !prefixes || prefixes.length === 0 || prefixes.some(function (prefix) { return typeof prefix === 'string' && id.indexOf(prefix) === 0; });
             return typeOk && idOk;
         });
     }
@@ -1539,14 +1540,21 @@
         });
     }
 
-    // Returns [{url, lang, label}], subtitles bundled with the stream first, then addon results,
-    // with the user's preferred subtitle language (Stremio setting) sorted to the top.
+    function subtitleEntries(items, source) {
+        if (!Array.isArray(items)) { return []; }
+        var entries = [];
+        items.forEach(function (item) {
+            if (!item || typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url)) { return; }
+            var lang = typeof item.lang === 'string' ? item.lang.trim() : '';
+            if (/^english$/i.test(lang)) { lang = 'en'; }
+            entries.push({ url: item.url, lang: lang, label: (lang || '?') + ' (' + source + ')' });
+        });
+        return entries;
+    }
+
     function collectSubtitles(s, stream, type, videoId) {
         if (!externalSubtitles) { return Promise.resolve([]); }
-        var bundled = Array.isArray(stream.subtitles) ? stream.subtitles : [];
-        var list = bundled.filter(function (sub) { return sub && typeof sub.url === 'string' && sub.url; }).map(function (sub) {
-            return { url: sub.url, lang: sub.lang || '', label: (sub.lang || '?') + ' (stream)' };
-        });
+        var bundled = subtitleEntries(stream.subtitles, 'stream');
         var profile = readProfile() || {};
         var available = type && videoId && Array.isArray(profile.addons) ? profile.addons : [];
         var addons = available.filter(function (addon) {
@@ -1554,38 +1562,65 @@
         });
         var requests = addons.map(function (addon) {
             var base = addon.transportUrl.replace(/\/manifest\.json$/, '');
-            var name = (addon.manifest && addon.manifest.name) || 'addon';
+            var name = typeof addon.manifest.name === 'string' && addon.manifest.name || 'addon';
             var url = base + '/subtitles/' + encodeURIComponent(type) + '/' + encodeURIComponent(videoId) + '.json';
             return fetchWithTimeout(s, url, SUBTITLE_TIMEOUT_MS).then(function (result) {
-                return (result.subtitles || []).filter(function (sub) { return sub && sub.url; }).map(function (sub) {
-                    return { url: sub.url, lang: sub.lang || '', label: (sub.lang || '?') + ' (' + name + ')' };
-                });
+                return subtitleEntries(result && result.subtitles, name);
             }).catch(function (e) {
                 if (s !== session) { return []; }
                 log('warn', 'Subtitles from ' + name + ' failed: ' + format(e));
                 return [];
             });
         });
-        return Promise.all(requests).then(function (results) {
-            if (s !== session) { return []; }
-            results.forEach(function (result) { list = list.concat(result); });
-            var preferred = profile.settings && profile.settings.subtitlesLanguage;
-            // The preferred language first, then English (a foreign title plays with English subtitles),
-            // so neither is cut by the limits below. Array.sort is stable, so addon order holds within each.
-            var rank = function (sub) { return sub.lang === preferred ? 0 : /^(eng?|english)$/i.test(sub.lang) ? 1 : 2; };
-            list.sort(function (a, b) { return rank(a) - rank(b); });
-            var perLanguage = Object.create(null);
-            var seen = new Set();
-            var picked = list.filter(function (sub) {
-                if (typeof sub.url !== 'string' || !/^https?:\/\//i.test(sub.url) || seen.has(sub.url)) { return false; }
-                if (typeof sub.lang !== 'string') { sub.lang = ''; }
-                seen.add(sub.url);
-                perLanguage[sub.lang] = (perLanguage[sub.lang] || 0) + 1;
-                return perLanguage[sub.lang] <= MAX_PER_LANGUAGE;
-            }).slice(0, MAX_SUBTITLES);
-            log('info', 'Subtitles found: ' + list.length + ' from ' + addons.length + ' addon(s)' + (preferred ? ', preferred ' + preferred : '') + '; passing ' + picked.length);
-            return picked;
+        return Promise.all([bundled].concat(requests));
+    }
+
+    // Use the same base language for regional tags and ISO aliases. Stremio also
+    // uses pob for Brazilian Portuguese, which is not a standard region tag.
+    function subtitleLanguage(tag) {
+        var parts = typeof tag === 'string' ? tag.trim().toLowerCase().split(/[-_]/) : [''];
+        var base = parts[0];
+        if (base === 'pob') { parts = ['pt', 'br']; }
+        else if (base === 'english') { parts[0] = 'en'; }
+        else if (base === 'nor' || base === 'nob') { parts[0] = 'no'; }
+        else if (base === 'tgl' || base === 'fil') { parts[0] = 'tl'; }
+        else if (/^[a-z]{3}$/.test(base)) {
+            try { parts[0] = Intl.getCanonicalLocales(base)[0].split('-')[0]; } catch (e) { }
+        }
+        return { base: parts[0], tag: parts.join('-') };
+    }
+
+    // Rank only once the live settings arrive. Keep stream and provider order within each group.
+    function pickSubtitles(groups, preference) {
+        var preferred = subtitleLanguage(preference);
+        var ranked = [[], [], [], []];
+        var keys = new Map();
+        groups.forEach(function (items) {
+            items.forEach(function (sub) {
+                if (!keys.has(sub.lang)) { keys.set(sub.lang, subtitleLanguage(sub.lang)); }
+                var key = keys.get(sub.lang);
+                var rank = key.base === 'en' ? 2 : 3;
+                if (preferred.base && key.base === preferred.base) {
+                    rank = preferred.tag !== preferred.base && key.tag === preferred.tag ? 0 : 1;
+                }
+                ranked[rank].push(sub);
+            });
         });
+        var perLanguage = Object.create(null);
+        var seen = new Set();
+        var picked = [];
+        for (var i = 0; i < ranked.length; i++) {
+            for (var j = 0; j < ranked[i].length; j++) {
+                var sub = ranked[i][j];
+                var language = keys.get(sub.lang).base;
+                if (seen.has(sub.url) || perLanguage[language] >= MAX_PER_LANGUAGE) { continue; }
+                seen.add(sub.url);
+                perLanguage[language] = (perLanguage[language] || 0) + 1;
+                picked.push(sub);
+                if (picked.length === MAX_SUBTITLES) { return picked; }
+            }
+        }
+        return picked;
     }
 
     // ---- Stremio's own player model, driven by the native player -----------------------------
@@ -2150,7 +2185,10 @@
                 var info = describeSession(results[1], s);
                 info.country = results[3] || '';
                 log('info', 'Session: "' + info.title + '" ' + info.subtitle + ', resume ' + Math.round(info.resumeMs / 1000) + ' s, next ' + (info.next || 'none') + ', country ' + (info.country || 'unknown'));
-                postPlay(results[0], info, results[2] || {});
+                var settings = results[2] || {};
+                var captions = pickSubtitles(results[0], settings.subtitlesLanguage);
+                log('info', 'Subtitles selected: ' + captions.length);
+                postPlay(captions, info, settings);
             }).catch(function (e) {
                 log('error', 'Preparing playback failed: ' + format(e));
                 postPlay([], describeSession(null, s), {});

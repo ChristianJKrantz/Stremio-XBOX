@@ -283,6 +283,12 @@ External subtitles Off now skips provider lookups and bundled external files bef
 
 Two isolated regressions reproduced unnecessary provider requests while disabled and three outstanding requests after cancellation. All 87 shell checks passed after the fixes. On Xbox a synthetic MKV showed only Off and its embedded track with external subtitles disabled. Restoring On added the stream caption and produced one external SRT request across both playbacks. The provider and country lookups were tested with simulated endpoints.
 
+## v0.2.99
+
+Subtitle ranking uses the current player settings once the parallel lookups finish. Regional preferences take priority over base-language fallbacks. Equivalent language tags share the three-track allowance before the 20-track limit. Invalid manifest filters are skipped, and malformed language fields cannot discard other results from a working add-on.
+
+The isolated tests reproduced three failures on v0.2.98, including a preparation screen stranded by an invalid manifest. All 91 shell checks passed after the changes, including a Brazilian Portuguese preference and a stale local profile. On Xbox an unlinked clip with eight local SRT files requested three English and three French variants. The menu showed six tracks and retained the selected French track after reopening.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

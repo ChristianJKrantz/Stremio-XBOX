@@ -2479,6 +2479,8 @@ namespace StremioXbox
             var watch = Stopwatch.StartNew();
             var startBytes = cache.DownloadedBytes;
             var ratio = 0.0;
+            var originalText = LoadingText.Text;
+            var lastUpdate = 0L;
             while (player == _mediaPlayer && !_inBackground && watch.Elapsed < TimeSpan.FromSeconds(15))
             {
                 var buffered = cache.BufferedBytes(out var toEnd);
@@ -2497,9 +2499,20 @@ namespace StremioXbox
                     }
                 }
 
+                // The target changes with throughput. Show the amount ready instead
+                // of a percentage that could jump backwards when the link slows.
+                if (watch.ElapsedMilliseconds - lastUpdate >= 1000 && !_startOverRequested)
+                {
+                    lastUpdate = watch.ElapsedMilliseconds;
+                    var ready = (int)Math.Min(duration, buffered / bytesPerSecond);
+                    var status = ready > 0 ? "Buffering   ·   ~" + ready + " s ready" : "Buffering";
+                    if (_showStats) status += "   ·   " + (buffered >> 20) + " MiB";
+                    LoadingText.Text = string.IsNullOrEmpty(originalText) ? status : originalText + "   ·   " + status;
+                }
                 await Task.Delay(250);
             }
 
+            if (player == _mediaPlayer && !_startOverRequested) LoadingText.Text = originalText;
             var have = cache.BufferedAheadBytes;
             Log("info", string.Format("Prebuffered {0} MB ({1:0.0} s of video) at chunk {2} in {3} ms{4}",
                 have >> 20, have / bytesPerSecond, cache.PlayheadChunk, watch.ElapsedMilliseconds,

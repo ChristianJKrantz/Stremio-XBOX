@@ -83,7 +83,9 @@ namespace StremioXbox.Core
         private int _waitLogs;
         private long _useCounter;
         private int _moveLogs;
-        private bool _stopStale; // Set by SeekStarted(true); used up by the next read.
+        private bool _stopStale; // Set by SeekStarted(true); used up by the first read at the new position.
+        private long _seekOrigin = -1;
+        private int _seekTick;
         private long _tailProbe = -1;
         private int _tailRun;
         private volatile bool _holdReadAhead;
@@ -710,6 +712,8 @@ namespace StremioXbox.Core
                 _secondaryEnd = _secondaryNext = -1;
                 _tailProbe = -1;
                 _tailRun = 0;
+                _seekOrigin = _lastReadChunk;
+                _seekTick = Environment.TickCount;
                 _lastReadChunk = -1;
                 _stopStale = stopOldDownloads;
             }
@@ -717,6 +721,16 @@ namespace StremioXbox.Core
 
         private List<CancellationTokenSource> MovePlayheadLocked(long index)
         {
+            // Media Foundation can finish reading the old MP4 position after a seek.
+            // Serve those bytes without anchoring the new three-second read window
+            // there. A nearby seek still gets normal scheduling after one second.
+            var now = Environment.TickCount;
+            if (_stopStale && _seekOrigin >= 0 && Math.Abs(index - _seekOrigin) <= 4 &&
+                unchecked((uint)(now - _seekTick)) < 1000)
+            {
+                return null;
+            }
+
             if (index >= _chunkCount - PinnedTailChunks && _chunkCount > PinnedTailChunks + 1)
             {
                 // Follow continuous playback across the tail boundary. After an explicit
@@ -738,7 +752,6 @@ namespace StremioXbox.Core
                 return null;
             }
 
-            var now = Environment.TickCount;
             _recentReads[index] = now;
             _expiredReads.Clear();
             var trailing = index;

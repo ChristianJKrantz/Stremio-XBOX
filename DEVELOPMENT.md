@@ -183,6 +183,16 @@ The v0.2.84 repeat reached the same targets in 3.90, 2.05 and 3.86 seconds. Both
 
 On a separate 40-second 4K fixture, the LAN server stopped sending video bytes for 13 seconds after 256 MiB. Six workers reported 10-second timeouts. Playback slowed, recovered without manual input and reached MediaEnded after 47 seconds of wall time.
 
+## v0.2.85
+
+Remuxing the five-minute clip to fast-start MP4 with stream copy preserved the last decoded video and audio timestamps (300.067 and 299.968 seconds). With the same 96 Mbps cap, v0.2.84 finished MP4 playback without the final hold seen on MKV. Its first seek still took 15.97 seconds to advance one second past 180. The next two took 2.00 and 6.27 seconds. The decoder requested bytes near the previous position immediately after the first seek. The cache anchored read-ahead there for three seconds before following the new read.
+
+For up to one second after an explicit seek, reads within four chunks of the old decoder position are served without consuming the pending jump. The large-file edge test reproduces two such reads followed by a jump to 600 MiB. It failed before this change. The loading screen also shows an estimate of buffered video once per second during longer starts.
+
+Under the same MP4 cap, v0.2.85 moved the read window directly from chunk 594 to 2220. It reached the three targets plus one second in 7.21, 1.92 and 6.39 seconds. This is a single comparison. Playback buffered briefly near 4:34 and finished normally. Xbox loading-state samples showed about 3, 5, 6, 8, 10 and 11 seconds ready during startup. Local checks also cover nearby seeks after the grace period and immediate handling of internal startup probes.
+
+The capped MKV comparison took 3.89, 1.81 and 3.71 seconds for the same seeks. Playback again held near 4:59 for about 15 seconds with no downloads pending. MediaEnded fired without intervention. The two containers differ in buffering behavior even with identical encoded streams.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.

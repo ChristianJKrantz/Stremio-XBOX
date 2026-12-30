@@ -447,6 +447,27 @@ internal static class Program
     private static async Task VerifyEdges(string url)
     {
         const int mib = 1 << 20;
+        using (var late = new HttpChunkCache(url, new Uri(url), FileSize, 4, 96L << 20, (level, message) => { }))
+        {
+            await WaitForBuffer(late, 16L * mib);
+            await ReadRange(late, 2L * mib, 4096, "old position");
+            await ReadRange(late, 12L * mib, 4096, "decoder read-ahead");
+            late.SeekStarted(true);
+            await ReadRange(late, 12L * mib + 4096, 4096, "late old read");
+            await ReadRange(late, 12L * mib + 8192, 4096, "late old read");
+            await ReadRange(late, 600L * mib, 4096, "actual seek");
+            if (late.PlayheadChunk != 600) throw new Exception("Late decoder read absorbed the seek");
+            await WaitForBuffer(late, 8L * mib);
+            late.SeekStarted(true);
+            await ReadRange(late, 602L * mib, 4096, "nearby seek");
+            await Task.Delay(1100);
+            await ReadRange(late, 602L * mib + 4096, 4096, "nearby seek after grace period");
+            if (late.PlayheadChunk != 602) throw new Exception("Nearby seek never advanced read-ahead");
+            late.SeekStarted(false);
+            await ReadRange(late, 603L * mib, 4096, "startup probe");
+            if (late.PlayheadChunk != 603) throw new Exception("Startup probe used the explicit seek delay");
+            Console.WriteLine("PASS repositioned after late decoder reads");
+        }
         using (var cache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 96L << 20, (level, message) => { }))
         {
             cache.SetMemoryPressure(true);

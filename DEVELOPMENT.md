@@ -233,9 +233,21 @@ On Xbox, a silent three-track MKV remained paused at 0:12 through AAC to Dolby D
 
 On v0.2.90 the five-minute MKV trial at 96 Mbps with the final seek region served at 116 Mbps resumed one second past the targets in 4.1, 2.3 and 3.3 seconds. Waited reads stopped increasing around 4:24. The cache retained 993 completed chunks at 4:34 and playback ended on time without a recorded trim. Both bandwidth and memory behavior changed.
 
-## Remaining work
+With no seeks at 96 Mbps, the same clip finished normally on v0.2.91 despite 6,800 waited reads. At 4:54, the cache held 993 completed chunks and memory use was 2,236 of 3,328 MiB. A slower link alone did not reproduce the end delay in this trial.
 
-- Compare uninterrupted playback at 96 Mbps with the same MKV seek sequence.
+## v0.2.92
+
+When a download fills the cache and only one chunk must go, find the least recently used eligible chunk in one pass. Bulk trims retain the sorted path. The pinned tail, active window, secondary cursor and waiting reader protections remain unchanged.
+
+A desktop microbenchmark filled 994 entries with a playhead at chunk 1024, restored the oldest entry after each eviction and checked which key was removed. Four runs of 5,000 single-slot evictions took 388, 324, 285 and 320 ms before the change and 99, 76, 107 and 94 ms afterward. Generation 0 collections fell from 13–14 per run to zero. Separate checks covered a waiting reader and a six-entry trim with protected window entries. These timings include test overhead and do not measure Xbox frame rate.
+
+The 75-second local concurrent read test verified 1,200 MiB under a 32 MiB cache limit. The primary reader peaked at 116 ms. The secondary reader completed 150 blocks with nine late blocks and a maximum lag of 178 ms. The server refused seven requests before backoff. All 80 shell checks passed.
+
+On Xbox at 96 Mbps, the three MKV seeks resumed one second beyond the targets in 3.94, 1.85 and 3.33 seconds. At 4:33 the cache reduced to 160 chunks. At 4:55 playback stopped advancing for about 16 seconds with 36 MiB buffered and no more downloads. Playback then advanced to the end. Preserve the last frames and wait for MediaEnded.
+
+Raising the final region to 116 Mbps on the same build gave 4.01, 1.86 and 2.99 seconds to advance beyond the seek targets. Waited reads held at 3,551 from 4:18, the cache held 993 chunks at 4:33 and the clip finished on time.
+
+## Remaining work
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 

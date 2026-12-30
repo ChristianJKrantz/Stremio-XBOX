@@ -902,7 +902,10 @@ namespace StremioXbox.Core
 
             var low = _trimBudget != 0 ? _playheadChunk : _playheadChunk - _behindChunks;
             var high = ReadAheadEnd;
-            var candidates = new List<Chunk>();
+            // A completed download usually needs just one slot. Find the oldest
+            // eligible chunk directly and reserve sorting for bulk trims.
+            var candidates = held - budget > 1 ? new List<Chunk>() : null;
+            Chunk oldest = null;
             foreach (var chunk in _chunks.Values)
             {
                 var pinned = _trimBudget == 0 && (chunk.Index == 0 || chunk.Index >= _chunkCount - PinnedTailChunks);
@@ -912,8 +915,15 @@ namespace StremioXbox.Core
                 }
                 if (chunk.Data != null && chunk.Waiters == 0 && !pinned && (chunk.Index < low || chunk.Index > high))
                 {
-                    candidates.Add(chunk);
+                    if (candidates != null) candidates.Add(chunk);
+                    else if (oldest == null || chunk.LastUsed < oldest.LastUsed) oldest = chunk;
                 }
+            }
+
+            if (candidates == null)
+            {
+                if (oldest != null) EvictChunkLocked(oldest);
+                return;
             }
 
             candidates.Sort((x, y) => x.LastUsed.CompareTo(y.LastUsed));
@@ -924,14 +934,16 @@ namespace StremioXbox.Core
                     break;
                 }
 
-                if (_trimBudget == 0)
-                {
-                    _pool.Push(chunk.Data);
-                }
-                chunk.Data = null;
-                _chunks.Remove(chunk.Index);
+                EvictChunkLocked(chunk);
                 held--;
             }
+        }
+
+        private void EvictChunkLocked(Chunk chunk)
+        {
+            if (_trimBudget == 0) _pool.Push(chunk.Data);
+            chunk.Data = null;
+            _chunks.Remove(chunk.Index);
         }
 
         internal double ResolveFrameRate(double reported)

@@ -9,6 +9,19 @@ internal static class Program
 
     private static int Main()
     {
+        var original = new string('x', 2);
+        var duplicate = new string('x', 2);
+        var list = new List<string> { original, duplicate };
+        list.Reverse();
+        if (TrackSelection.Resolve(list, original) != 1) throw new Exception("Lost reordered track");
+        list.RemoveAt(1);
+        try
+        {
+            TrackSelection.Resolve(list, original);
+            throw new Exception("Replaced missing track with a duplicate");
+        }
+        catch (InvalidOperationException) { }
+
         var modes = new[] { 0, 2, 3 };
         int writes = 0;
         Action<int, int> switchTrack = (target, failAt) =>

@@ -225,9 +225,17 @@ Subtitle changes now validate the target, skip unchanged modes and attempt to re
 
 The private 0.2.89 trial limited read-ahead to 384 MiB on a 96 Mbps link with a 104 Mbps 4K MKV. Playback advanced one second past the 180, 35 and 250 second targets in 4.0, 1.9 and 3.2 seconds. Memory pressure still reduced 609 completed chunks to 160 at 4:49. Playback ended about 16 seconds late. Keep the 768 MiB ceiling and log budget transitions. This trial did not isolate memory pressure from network starvation.
 
+## v0.2.91
+
+The audio panel now refreshes when the audio list changes during playback. Audio and subtitle menu actions resolve the selected track by identity and report failure if it disappears. Desktop tests cover reordered tracks with identical labels and removal of the chosen track.
+
+On Xbox, a silent three-track MKV remained paused at 0:12 through AAC to Dolby Digital, a live change between two Dolby Digital tracks and a return to AAC. The first reopen preserved embedded captions and the last preserved downloaded captions. This checks selection and position, not receiver output.
+
+On v0.2.90 the five-minute MKV trial at 96 Mbps with the final seek region served at 116 Mbps resumed one second past the targets in 4.1, 2.3 and 3.3 seconds. Waited reads stopped increasing around 4:24. The cache retained 993 completed chunks at 4:34 and playback ended on time without a recorded trim. Both bandwidth and memory behavior changed.
+
 ## Remaining work
 
-- Compare the same MKV seek sequence with extra bandwidth only after the last jump. Check end timing against cache transitions.
+- Compare uninterrupted playback at 96 Mbps with the same MKV seek sequence.
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 

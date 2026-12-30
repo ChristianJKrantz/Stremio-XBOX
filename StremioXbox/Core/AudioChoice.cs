@@ -4,6 +4,19 @@ using System.Linq;
 
 namespace StremioXbox.Core
 {
+    internal static class TrackSelection
+    {
+        // A track can move while the panel is open. Labels can be identical.
+        public static int Resolve<T>(IReadOnlyList<T> tracks, T requested) where T : class
+        {
+            for (int i = 0; i < tracks.Count; i++)
+            {
+                if (ReferenceEquals(tracks[i], requested)) return i;
+            }
+            throw new InvalidOperationException("Track is no longer available");
+        }
+    }
+
     /// <summary>Audio formats, as far as choosing a track goes.</summary>
     public enum AudioFormat
     {

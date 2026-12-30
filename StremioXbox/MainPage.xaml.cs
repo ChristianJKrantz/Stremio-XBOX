@@ -1949,7 +1949,12 @@ namespace StremioXbox
 
             // Tracks appear while the file opens, before playback: the place to pick the audio track
             // without switching formats under a running player.
-            item.AudioTracksChanged += (sender2, args2) => SelectInitialAudio(sender2, request, audioIndex);
+            item.AudioTracksChanged += (sender2, args2) =>
+            {
+                SelectInitialAudio(sender2, request, audioIndex);
+                if (!_starting)
+                    _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => RefreshTrackMenu(sender2, AudioColumn));
+            };
             item.TimedMetadataTracksChanged += (sender2, args2) => _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
             {
                 if (_mediaPlayer?.Source != sender2)
@@ -2107,6 +2112,7 @@ namespace StremioXbox
         // Live when the format stays the same; otherwise reopen the file with the new track (see _reopening).
         private void SwitchAudioTrack(MediaPlaybackItem item, int index, string label)
         {
+            if (_mediaPlayer?.Source != item) return;
             var tracks = item.AudioTracks;
             var current = tracks.SelectedIndex;
             if (index == current || index < 0 || index >= tracks.Count)
@@ -3672,12 +3678,12 @@ namespace StremioXbox
         // right. Y opens it on audio, X on subtitles; ◀ ▶ switch columns, ▲ ▼ move, A picks, B closes.
         private sealed class MenuEntry
         {
-            public MenuEntry(string label, bool selected, Action choose, TimedMetadataTrack subtitle = null)
+            public MenuEntry(string label, bool selected, Action choose, object track = null)
             {
                 Label = label;
                 Selected = selected;
                 Choose = choose;
-                Subtitle = subtitle;
+                Track = track;
             }
 
             public string Label { get; }
@@ -3686,7 +3692,7 @@ namespace StremioXbox
 
             public Action Choose { get; }
 
-            public TimedMetadataTrack Subtitle { get; }
+            public object Track { get; }
         }
 
         private const int MenuWindow = 8;
@@ -3716,19 +3722,24 @@ namespace StremioXbox
             RenderMenu();
         }
 
-        private void RefreshSubtitleMenu(MediaPlaybackItem item)
+        private void RefreshSubtitleMenu(MediaPlaybackItem item) => RefreshTrackMenu(item, SubtitleColumn);
+
+        private void RefreshTrackMenu(MediaPlaybackItem item, int column)
         {
-            if (TrackMenu.Visibility != Visibility.Visible)
+            if (TrackMenu.Visibility != Visibility.Visible || _mediaPlayer?.Source != item) return;
+
+            var focused = _menuColumns[column].ElementAtOrDefault(_menuIndexes[column])?.Track;
+            var entries = column == AudioColumn ? AudioEntries(item) : SubtitleEntries(item);
+            _menuColumns[column] = entries;
+            int index = entries.FindIndex(entry => entry.Track == focused);
+            if (index < 0) index = entries.FindIndex(entry => entry.Selected);
+            _menuIndexes[column] = Math.Max(0, index);
+            if (entries.Count == 0 && _menuColumn == column)
             {
+                SwitchMenuColumn(SubtitleColumn);
                 return;
             }
-
-            var previous = _menuColumns[SubtitleColumn];
-            var focused = previous.ElementAtOrDefault(_menuIndexes[SubtitleColumn])?.Subtitle;
-            var entries = SubtitleEntries(item);
-            _menuColumns[SubtitleColumn] = entries;
-            _menuIndexes[SubtitleColumn] = Math.Max(0, entries.FindIndex(entry => entry.Subtitle == focused));
-            RenderMenu(SubtitleColumn, announce: false);
+            RenderMenu(column, announce: false);
         }
 
         private void DismissTrackMenu()
@@ -3860,7 +3871,15 @@ namespace StremioXbox
 
                     var entry = entries[_menuIndexes[_menuColumn]];
                     CloseMenu();
-                    entry.Choose();
+                    try
+                    {
+                        entry.Choose();
+                    }
+                    catch (Exception ex)
+                    {
+                        _osdMessage = _menuColumn == AudioColumn ? "Audio switch failed" : "Subtitle switch failed";
+                        Log("warn", _osdMessage + ": " + ex.GetType().Name);
+                    }
                     ShowOsd();
                     break;
                 case PadButton.Y:
@@ -3922,9 +3941,10 @@ namespace StremioXbox
                 var tracks = item.AudioTracks;
                 for (var i = 0; i < tracks.Count; i++)
                 {
-                    var index = i;
-                    var label = DescribeAudio(tracks[i]);
-                    entries.Add(new MenuEntry(label, i == tracks.SelectedIndex, () => SwitchAudioTrack(item, index, label)));
+                    var track = tracks[i];
+                    var label = DescribeAudio(track);
+                    entries.Add(new MenuEntry(label, i == tracks.SelectedIndex,
+                        () => SwitchAudioTrack(item, TrackSelection.Resolve(item.AudioTracks, track), label), track));
                 }
             }
             catch (Exception ex)
@@ -3985,8 +4005,9 @@ namespace StremioXbox
                 {
                     seen[row.Name] = seen.TryGetValue(row.Name, out var count) ? count + 1 : 1;
                     var name = rows.Count(other => other.Name == row.Name) > 1 ? row.Name + " " + seen[row.Name] : row.Name;
-                    var index = row.Index;
-                    entries.Add(new MenuEntry(name, shown.Contains(index), () => SelectSubtitle(item, index, true), tracks[index]));
+                    var track = tracks[row.Index];
+                    entries.Add(new MenuEntry(name, shown.Contains(row.Index),
+                        () => SelectSubtitle(item, TrackSelection.Resolve(item.TimedMetadataTracks, track), true), track));
                 }
             }
             catch (Exception ex)

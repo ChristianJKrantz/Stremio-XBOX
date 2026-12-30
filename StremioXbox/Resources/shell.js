@@ -1885,7 +1885,14 @@
         if (ended && s.loadRequested) {
             playerAction('Ended');
         }
-        Promise.all([s.loadRequested ? playerState() : Promise.resolve(null), stremioSettings()]).then(function (results) {
+        // Keep the choice shown in the player if settings become unavailable.
+        // Explicit Next does not depend on autoplay or a settings refresh.
+        if (ended && s.binge === false) {
+            endSession(s, null);
+            post({ type: 'playerIdle' });
+            return;
+        }
+        Promise.all([s.loadRequested ? playerState() : Promise.resolve(null), ended ? stremioSettings() : Promise.resolve(null)]).then(function (results) {
             if (session !== s) { return; }
             // If a manual request loses the state read, use the same episode the
             // viewer was offered. Never start automatic playback on a stale result.
@@ -2090,6 +2097,7 @@
                 if (s !== session) {
                     return; // Cancelled (B on the loading screen) or replaced.
                 }
+                s.binge = settings.bingeWatching !== false;
                 post({
                     type: 'play',
                     session: s.id,
@@ -2106,7 +2114,7 @@
                     introFrom: info.intro ? info.intro.from : 0,
                     introTo: info.intro ? info.intro.to : 0,
                     next: info.next || '',
-                    binge: settings.bingeWatching !== false,
+                    binge: s.binge,
                     subtitlesLanguage: settings.subtitlesLanguage || '',
                     audioLanguage: settings.audioLanguage || '',
                     country: info.country || ''

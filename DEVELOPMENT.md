@@ -193,6 +193,14 @@ Under the same MP4 cap, v0.2.85 moved the read window directly from chunk 594 to
 
 The capped MKV comparison took 3.89, 1.81 and 3.71 seconds for the same seeks. Playback again held near 4:59 for about 15 seconds with no downloads pending. MediaEnded fired without intervention. The two containers differ in buffering behavior even with identical encoded streams.
 
+## v0.2.86
+
+When automatic playback was disabled at startup, losing the settings response at the end of the episode incorrectly opened the next episode's stream list. The shell now keeps that choice for the session and still sends Ended and Unload. Manual Next reads the next episode without waiting for the autoplay preference. The missing-settings test reproduced the original failure. All 77 shell checks passed after the fix.
+
+On Series X the signed package returned to Home in four consecutive sessions with a 12-second synthetic MP4. Two played through, one stopped with Back, and one used Right and A to seek to 0:11 before ending. The profile and next-episode checks ran in the isolated shell harness.
+
+In a separate v0.2.85 capped MKV test, Pause at 4:59 blocked the command response for about 14 seconds. Resuming then reached MediaEnded. Do not automate a pause cycle as a workaround.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.

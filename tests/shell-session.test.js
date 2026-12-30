@@ -191,6 +191,36 @@ async function openPlayer() {
     check('C opened next episode stream list', location.hash === '#/detail/series/tt0903747/tt0903747%3A1%3A2', location.hash);
     check('C playerIdle posted', postsOf('playerIdle').length === 1, posts);
 
+    // A failed settings refresh must not turn automatic playback back on.
+    const normalGetState = core.getState;
+    for (const event of ['ended', 'next']) {
+        posts = [];
+        core.getState = model => model === 'ctx'
+            ? Promise.resolve({ profile: { settings: { bingeWatching: false } } })
+            : normalGetState(model);
+        await openPlayer();
+        const disabled = await waitFor(() => postsOf('play')[0], 3000);
+        check('C automatic playback disabled at start for ' + event, disabled && disabled.binge === false);
+        const beforeEnd = location.hash;
+        let settingsReads = 0;
+        core.getState = model => {
+            if (model !== 'ctx') return normalGetState(model);
+            settingsReads++;
+            return Promise.resolve(null);
+        };
+        posts = [];
+        coreLog = [];
+        send({ type: 'player', event, session: disabled.session });
+        await waitFor(() => postsOf('playerIdle').length, 3000);
+        const expected = event === 'ended' ? beforeEnd : '#/detail/series/tt0903747/tt0903747%3A1%3A2';
+        check('C lost settings preserve intent for ' + event, location.hash === expected &&
+            postsOf('playerIdle').length === 1 && !postsOf('play').length, location.hash);
+        check('C no settings wait for ' + event, settingsReads === 0, settingsReads);
+        check('C saves correct end state for ' + event, actions().join() ===
+            (event === 'ended' ? 'Player.Ended,Unload' : 'Unload'), actions());
+    }
+    core.getState = normalGetState;
+
     // D: B on the loading screen -> no play for that session, nothing left loaded.
     posts = []; coreLog = [];
     await openPlayer();

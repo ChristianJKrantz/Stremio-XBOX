@@ -243,25 +243,41 @@ namespace StremioXbox.Core
 
         // Sample the position and the contiguous bytes under one lock. A concurrent
         // seek must never combine the previous position with the new window.
-        internal long BufferedBytes(out bool toEnd)
+        internal long BufferedBytes(out bool toEnd, bool forDisplay = false)
         {
             lock (_lock)
             {
-                long bytes = 0;
-                var i = _playheadChunk;
-                for (; i < _chunkCount; i++)
+                var bytes = ContiguousBytesLocked(_playheadChunk, out toEnd);
+                // A second decoder cursor may already be waiting at the far edge
+                // of the buffered range. Show the smaller reserve unless that
+                // reader has everything it needs through the end of the file.
+                if (forDisplay && !toEnd && _recentReads.Count > 0 && _frontChunk > _playheadChunk)
                 {
-                    if (!_chunks.TryGetValue(i, out var chunk) || chunk.Data == null)
+                    var distance = (_frontChunk - _playheadChunk) * ChunkSize;
+                    if (distance <= bytes)
                     {
-                        break;
+                        return bytes - distance;
                     }
 
-                    bytes += chunk.Length;
+                    var front = ContiguousBytesLocked(_frontChunk, out var frontAtEnd);
+                    if (!frontAtEnd) return Math.Min(bytes, front);
                 }
 
-                toEnd = bytes > 0 && i == _chunkCount;
                 return bytes;
             }
+        }
+
+        private long ContiguousBytesLocked(long first, out bool toEnd)
+        {
+            long bytes = 0;
+            var i = first;
+            while (i < _chunkCount && _chunks.TryGetValue(i, out var chunk) && chunk.Data != null)
+            {
+                bytes += chunk.Length;
+                i++;
+            }
+            toEnd = bytes > 0 && i == _chunkCount;
+            return bytes;
         }
 
         public long BufferedAheadBytes => BufferedBytes(out _);

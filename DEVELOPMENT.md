@@ -147,10 +147,21 @@ The muted startup seek returns to the requested position and skips the forward j
 
 On Series X with automatic restart, the same synthetic clip advanced one second past targets of 180, 35 and 250 seconds after 4.74, 2.97 and 4.27 seconds respectively, including remote polling. This is a different startup mode from the failing diagnostic run above. At 4:31 the cache held 32 chunks at 2,810 MiB app usage. At 4:57 it still held 32 at 2,520 MiB. Playback paused near the end for about 19 seconds before completing. A repeat with only the seek to 250 seconds advanced past the target in 3.79 seconds and finished normally. Transfer rates around 93–102 Mbps were below the clip average during parts of both runs.
 
+## v0.2.81–82
+
+The buffer gauge and pace log now account for the leading reader. With restart disabled on v0.2.80 a decoder read could wait 170–250 MiB beyond the trailing position while statistics showed over ten seconds buffered. The local benchmark checks two reads 50 MiB apart and clears the second position on seek. Prebuffering and connection scheduling still use the original window.
+
+Trusted pointer input releases controller focus and cancels pending keyboard replies. The next navigation action returns control to the gamepad. Four new shell checks cover synthetic presses, delayed keyboard replies, focus styling and activating the clicked button. All 69 checks passed.
+
+An open subtitle menu refreshes its checkmark after the initial audio decision, the downloaded caption timeout and the automatic switch to embedded captions. The focused track stays selected for navigation.
+
+On Series X the v0.2.81 candidate completed the five-minute synthetic 104 Mbps 4K clip in five minutes from the end of startup. There were no logged pace stalls, rebuffer starts or errors. Memory stayed between 2,305 and 2,321 MiB in the second half. The server delivered 3,901,838,536 bytes in 310 requests.
+
+With a 40-second synthetic MKV and an external English SRT, v0.2.81 left the checkmark on the external track after switching to embedded captions. The signed v0.2.82 package moved the checkmark to Embedded while focus stayed on Off. A second playback with Off chosen manually stayed off after all 498 chunks were cached.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.
-- Separate the buffer available to the furthest active reader from the contiguous bytes at the trailing reader. With restart disabled, the second position sometimes waited 170–250 MiB ahead while statistics showed over ten seconds buffered.
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.

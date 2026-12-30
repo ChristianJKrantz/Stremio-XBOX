@@ -477,6 +477,39 @@ async function openPlayer() {
     focusField(field('checkbox'));
     check('L checkbox does not request keyboard', postsOf('textFocus').length === n);
 
+    // A pointer click changes the target even while a keyboard reply is in flight.
+    const clicks = [];
+    function button(textContent) {
+        const styles = new Set();
+        return {
+            tagName: 'BUTTON', textContent, isConnected: true,
+            classList: { contains: c => styles.has(c), add: (...cs) => cs.forEach(c => styles.add(c)),
+                remove: (...cs) => cs.forEach(c => styles.delete(c)), toggle: (c, on) => on ? styles.add(c) : styles.delete(c) },
+            getAttribute: () => null, closest: () => null, querySelector: () => null, scrollIntoView() {},
+            getBoundingClientRect: () => ({ top: 50, left: 50, bottom: 90, width: 150, height: 40 }),
+            focus() { document.activeElement = this; }, click() { clicks.push(textContent); }
+        };
+    }
+    const oldTarget = button('First'), newTarget = button('Second');
+    const queryAll = document.querySelectorAll, queryOne = document.querySelector;
+    document.querySelectorAll = selector => selector.includes('button') ? [oldTarget, newTarget] : [];
+    document.querySelector = selector => selector === '.__sx-focus' && oldTarget.classList.contains('__sx-focus') ? oldTarget : null;
+    sandbox.__sxFocus('First');
+    const mouseDown = trusted => docEvents.mousedown.forEach(fn => fn({ target: newTarget, isTrusted: trusted }));
+    mouseDown(false);
+    check('Pointer synthetic press leaves controller focus intact', oldTarget.classList.contains('__sx-focus') && classes['__sx-nav']);
+    const pending = focusField(search);
+    mouseDown(true);
+    newTarget.focus();
+    restore(pending);
+    check('Pointer cancels pending keyboard reply', document.activeElement === newTarget);
+    check('Pointer clears controller highlight', !oldTarget.classList.contains('__sx-focus') && !classes['__sx-nav']);
+    send({ type: 'nav', action: 'activate' });
+    check('Controller activates the clicked target after handoff', classes['__sx-nav'] && clicks.join() === 'Second', clicks);
+    document.querySelectorAll = queryAll;
+    document.querySelector = queryOne;
+    document.activeElement = null;
+
     const scroller = { scrollTop: 0, scrollLeft: 0, scrollHeight: 900, clientHeight: 300, scrollWidth: 700, clientWidth: 300, style: {} };
     send({ type: 'config', nativePlayer: true, reduceMotion: false });
     sandbox.testGlide(scroller, 'y', 300);

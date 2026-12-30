@@ -115,7 +115,7 @@ The player may read two parts of a video at once, for example when fetching an i
 - When the server returns HTTP 429, the player pauses requests and reduces concurrency. It also limits how often it refreshes a stalled link.
 - The normal read-ahead budget depends on available memory. Under memory pressure the cache targets 32 MiB of completed chunks.
 
-File size alone doesn't predict smooth playback. Peak bitrate, network latency and server limits all matter. Turn on **Playback statistics** in the Xbox app settings to check the buffer during playback.
+File size alone doesn't predict smooth playback. Peak bitrate, network latency and server limits all matter. Turn on **Playback statistics** in the Xbox app settings to check the buffer during playback. When the decoder reads two positions, the gauge shows the smaller reserve of data available ahead of those reads. The seek bar estimates time using the file's average bitrate, so it can change quickly in demanding scenes.
 
 ## ⚠️ Known limitations
 

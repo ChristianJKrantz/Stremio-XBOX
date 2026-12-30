@@ -2040,7 +2040,12 @@ namespace StremioXbox
 
                 // Subtitles wait for this choice (English ones go on for a foreign title in its own language).
                 _audioDecided = true;
-                _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => AutoSelectSubtitles(item));
+                _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+                {
+                    if (_mediaPlayer?.Source != item) return;
+                    AutoSelectSubtitles(item);
+                    RefreshSubtitleMenu(item);
+                });
             }
             catch (Exception ex)
             {
@@ -3001,12 +3006,13 @@ namespace StremioXbox
                     var bytes = cache.DownloadedBytes;
                     var bytesPerSecond = (bytes - _lastCacheBytes) / wall;
                     _lastCacheBytes = bytes;
-                    var ahead = cache.BufferedBytes(out var toEnd);
+                    var ahead = cache.BufferedBytes(out var toEnd, forDisplay: true);
                     var aheadSeconds = HttpChunkCache.BufferedSeconds(ahead, cache.Size, position.TotalSeconds, session.NaturalDuration.TotalSeconds, toEnd);
                     rate = string.Format("{0:0} Mbps, buffer {1} MiB (~{2:0} s), total waited reads {3}", bytesPerSecond * 8 / 1000000, ahead >> 20, aheadSeconds, cache.WaitedReads);
                     if (!interrupted && !_inBackground && _paceTicks > 1)
                     {
-                        AdaptConnections(cache, bytesPerSecond * 8 / 1000000, ahead, session.NaturalDuration.TotalSeconds, toEnd);
+                        var window = cache.BufferedBytes(out var windowComplete);
+                        AdaptConnections(cache, bytesPerSecond * 8 / 1000000, window, session.NaturalDuration.TotalSeconds, windowComplete);
                     }
                 }
                 else if (_fileSize > 0 && download >= 0 && _lastDownload >= 0 && wall > 0)
@@ -4164,6 +4170,7 @@ namespace StremioXbox
                 Log("info", "No downloaded subtitle in the language yet; using the one in the file");
                 _embeddedSubtitleAllowed = true;
                 AutoSelectSubtitles(item);
+                RefreshSubtitleMenu(item);
             }
         }
 
@@ -4197,6 +4204,7 @@ namespace StremioXbox
                 if (embedded >= 0)
                 {
                     SelectSubtitle(item, embedded, false);
+                    RefreshSubtitleMenu(item);
                     Log("info", "Subtitles switched to the one in the file: " + DescribeSubtitle(item.TimedMetadataTracks[embedded]) +
                         " (the rest of the file is in memory)");
                 }
@@ -4581,14 +4589,14 @@ namespace StremioXbox
             OsdTitle.Text = _current?.DisplayTitle ?? string.Empty;
             OsdSubtitle.Text = _current?.DisplaySubtitle ?? string.Empty;
             var toEnd = false;
-            var ahead = _cache?.BufferedBytes(out toEnd) ?? 0;
+            var ahead = _cache?.BufferedBytes(out toEnd, forDisplay: true) ?? 0;
             var aheadSeconds = HttpChunkCache.BufferedSeconds(ahead, _fileSize, position.TotalSeconds, duration.TotalSeconds, toEnd);
             OsdStats.Visibility = _showStats ? Visibility.Visible : Visibility.Collapsed;
             if (_showStats)
             {
                 var seconds = duration.TotalSeconds;
                 var bitrate = seconds > 0 && _fileSize > 0 ? string.Format("   ·   {0:0.0} Mbps avg", _fileSize * 8.0 / seconds / 1000000) : "";
-                var buffer = _cache == null ? "" : "   ·   " + (_cache.BufferedAheadBytes >> 20) + " MB buffered";
+                var buffer = _cache == null ? "" : "   ·   " + (ahead >> 20) + " MiB buffered";
                 OsdStats.Text = _videoSummary + bitrate + buffer;
             }
             OsdSubtitle.Visibility = string.IsNullOrEmpty(OsdSubtitle.Text) ? Visibility.Collapsed : Visibility.Visible;

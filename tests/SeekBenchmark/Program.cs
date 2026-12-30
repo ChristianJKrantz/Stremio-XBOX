@@ -430,6 +430,14 @@ internal static class Program
         {
             await WaitForBuffer(cache, 64L << 20);
             var before = cache.ChunksInMemory;
+            await ReadRange(cache, 0, 4096, "trailing reader");
+            await ReadRange(cache, 50L << 20, 4096, "leading reader");
+            var reserve = cache.BufferedBytes(out var atEnd, forDisplay: true);
+            if (atEnd || reserve < (14L << 20) || reserve + (50L << 20) > cache.BufferedAheadBytes)
+                throw new Exception("Buffer gauge counted bytes behind the leading reader");
+            cache.SeekStarted(true);
+            if (cache.BufferedBytes(out _, forDisplay: true) < (64L << 20))
+                throw new Exception("Seek retained the previous reader");
             // The decoder asks for the MKV index while the system cuts the memory budget.
             var tailRead = ReadRange(cache, FileSize - (2 << 20), 2 << 20, "index");
             cache.UpdateMemoryBudget(2600, 3328, false);

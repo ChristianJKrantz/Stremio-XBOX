@@ -237,6 +237,7 @@
     // The highlighted element. Text fields are highlighted without focusing them, because focusing a field
     // makes WebView2 open the Xbox keyboard; it opens on A instead.
     var highlighted = null;
+    var pointerActive = false;
 
     function current() {
         if (highlighted && highlighted.isConnected && isCandidate(highlighted)) {
@@ -348,6 +349,7 @@
             return 'not found: ' + text;
         }
         nativeNavigation = true;
+        pointerActive = false;
         setFocus(found, 'center');
         return describeElement(found);
     };
@@ -457,6 +459,8 @@
     // apps do, rather than being left at the edge (where it sat half under Stremio's bottom banner).
     // block: jump straight there instead (restoring the highlight after going back).
     function setFocus(element, block, vertical) {
+        // Delayed dropdown and route restores must not steal focus from a pointer click.
+        if (pointerActive) { return; }
         markHighlight(element);
         if (block) {
             element.scrollIntoView({ block: block, inline: 'nearest', behavior: 'auto' });
@@ -527,8 +531,17 @@
             setShield(false);
         }
     }, true);
-    document.addEventListener('mousedown', function () {
+    document.addEventListener('mousedown', function (event) {
+        if (!event.isTrusted) { return; }
+        pointerActive = true;
         setShield(false);
+        cancelField();
+        if (highlighted) {
+            highlighted.classList.remove(FOCUS_CLASS, FOCUS_CLASS + '-zoom');
+        }
+        highlighted = null;
+        lastSpot = null;
+        document.documentElement.classList.remove('__sx-nav');
     }, true);
 
     // The element under a point, looking through the shield.
@@ -1017,6 +1030,7 @@
     function onNavigate(action) {
         if (action !== 'activate') { cancelField(); }
         nativeNavigation = true;
+        pointerActive = false;
         document.documentElement.classList.add('__sx-nav');
         setShield(true);
         if (action === 'menu') {
@@ -1420,15 +1434,6 @@
         onNavigate(action);
         return true;
     }
-
-    // Mouse use clears the controller highlight.
-    document.addEventListener('mousedown', function () {
-        var highlighted = document.querySelector('.' + FOCUS_CLASS);
-        if (highlighted) {
-            highlighted.classList.remove(FOCUS_CLASS);
-        }
-        document.documentElement.classList.remove('__sx-nav'); // Pointer in use: Stremio's own focus styles again.
-    }, true);
 
     function addFocusStyle() {
         var style = document.createElement('style');

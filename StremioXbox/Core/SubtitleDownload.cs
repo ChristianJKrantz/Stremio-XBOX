@@ -38,7 +38,7 @@ namespace StremioXbox.Core
                                 return null;
                             }
 
-                            delay = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(attempt * 1.5);
+                            delay = HttpRetry.Delay(response) ?? TimeSpan.FromSeconds(attempt * 1.5);
                         }
                     }
                 }

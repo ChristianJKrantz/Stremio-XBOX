@@ -12,6 +12,8 @@
     <Compile Include="Program.cs" />
     <Compile Include="..\..\StremioXbox\Core\BufferedHttpStream.cs" Link="BufferedHttpStream.cs" />
     <Compile Include="..\..\StremioXbox\Core\MatroskaTiming.cs" Link="MatroskaTiming.cs" />
+    <Compile Include="..\..\StremioXbox\Core\PlaybackTimeline.cs" Link="PlaybackTimeline.cs" />
     <Compile Include="..\..\StremioXbox\Core\SubtitleDownload.cs" Link="SubtitleDownload.cs" />
+    <Compile Include="..\..\StremioXbox\Core\HttpRetry.cs" Link="HttpRetry.cs" />
   </ItemGroup>
 </Project>

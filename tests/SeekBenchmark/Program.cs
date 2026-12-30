@@ -42,6 +42,21 @@ internal static class Program
 
     private static async Task Main(string[] args)
     {
+        if (Array.IndexOf(args, "--timeline") >= 0)
+        {
+            TimeSpan At(double seconds) => TimeSpan.FromSeconds(seconds);
+            if (PlaybackTimeline.Position(At(316), At(300)) != At(300) ||
+                PlaybackTimeline.Position(At(-1), At(300)) != At(0) ||
+                PlaybackTimeline.Position(At(316), At(0)) != At(316) ||
+                PlaybackTimeline.Seek(At(316), At(300), -10) != At(290) ||
+                PlaybackTimeline.Seek(At(299), At(300), 10) != At(299) ||
+                PlaybackTimeline.Seek(At(3), At(300), -30) != At(0) ||
+                PlaybackTimeline.Seek(At(0), At(0.5), 10) != At(0) ||
+                PlaybackTimeline.Seek(At(30), At(0), 10) != At(40))
+                throw new Exception("Unexpected position or seek target");
+            Console.WriteLine("PASS clock overrun, rewind, short clips and unknown duration");
+            return;
+        }
         var large = Array.IndexOf(args, "--large") >= 0;
         if (large) FileSize = (128L << 30) + 731;
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -669,7 +684,7 @@ internal static class Program
 
     private static async Task VerifySubtitles(Uri server)
     {
-        foreach (var name in new[] { "exact", "excess", "declared", "stall", "busy", "ok" })
+        foreach (var name in new[] { "exact", "excess", "declared", "stall", "busy", "dated", "ok" })
         {
             var cancel = name == "stall" || name == "busy";
             using (var timeout = new CancellationTokenSource(cancel ? 500 : 5000))
@@ -678,7 +693,9 @@ internal static class Program
                 try
                 {
                     var bytes = await SubtitleDownload.FetchAsync(new Uri(server, "/caption/" + name), timeout.Token, Console.WriteLine);
-                    var expected = name == "exact" ? SubtitleDownload.MaxBytes : name == "ok" ? 3 : -1;
+                    var expected = name == "exact" ? SubtitleDownload.MaxBytes : name == "ok" || name == "dated" ? 3 : -1;
+                    if (name == "dated" && elapsed.ElapsedMilliseconds < 2900)
+                        throw new Exception("Retried before server date after " + elapsed.ElapsedMilliseconds + " ms");
                     if (cancel || (bytes?.Length ?? -1) != expected) throw new Exception("Unexpected response for " + name);
                 }
                 catch (OperationCanceledException) when (cancel && timeout.IsCancellationRequested)
@@ -691,8 +708,26 @@ internal static class Program
         }
     }
 
+    private static int _datedAttempts;
+
+    private static string DatedRetry(int seconds)
+    {
+        var serverTime = DateTime.UtcNow.AddMinutes(-10);
+        return "Date: " + serverTime.ToString("R") + "\r\nRetry-After: " + serverTime.AddSeconds(seconds).ToString("R");
+    }
+
     private static async Task ServeCaption(NetworkStream stream, string name)
     {
+        if (name == "dated")
+        {
+            if (Interlocked.Increment(ref _datedAttempts) == 1)
+            {
+                var busy = Encoding.ASCII.GetBytes("HTTP/1.1 503 Busy\r\n" + DatedRetry(3) + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(busy, 0, busy.Length);
+                return;
+            }
+            name = "ok";
+        }
         var length = SubtitleDownload.MaxBytes + (name == "exact" ? 0 : 1);
         var response = name == "busy" ? "429 Busy\r\nRetry-After: 10\r\nContent-Length: 0" :
             name == "declared" ? "200 OK\r\nContent-Length: " + length :
@@ -805,7 +840,7 @@ internal static class Program
                         var elapsed = now - Interlocked.Read(ref PauseStarts[workers]);
                         if (workers == 4 && elapsed >= 1000 && now < Interlocked.Read(ref _resumeAt) - 50)
                             Interlocked.Increment(ref _earlyRetries);
-                        if (elapsed < 1950)
+                        if (elapsed < (workers == 2 ? 3950 : 1950))
                         {
                             // Allow the initial wave that was already in flight.
                             if (elapsed > 250) Interlocked.Increment(ref _earlyRetries);
@@ -814,7 +849,8 @@ internal static class Program
                                 await Task.Delay(200 * Interlocked.Increment(ref _wave));
                                 Interlocked.Exchange(ref _resumeAt, TraceClock.ElapsedMilliseconds + 2000);
                             }
-                            var busy = Encoding.ASCII.GetBytes("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n");
+                            var retry = workers == 2 ? DatedRetry(4) : "Retry-After: 2";
+                            var busy = Encoding.ASCII.GetBytes("HTTP/1.1 429 Too Many Requests\r\n" + retry + "\r\nContent-Length: 0\r\n\r\n");
                             await stream.WriteAsync(busy, 0, busy.Length);
                             continue;
                         }

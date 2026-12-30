@@ -201,6 +201,14 @@ On Series X the signed package returned to Home in four consecutive sessions wit
 
 In a separate v0.2.85 capped MKV test, Pause at 4:59 blocked the command response for about 14 seconds. Resuming then reached MediaEnded. Do not automate a pause cycle as a workaround.
 
+## v0.2.87
+
+With the 96 Mbps cap and the same three seeks, a five-minute MKV with the original HEVC video and silent six-channel AAC in place of AC3 also delayed MediaEnded. The v0.2.86 clock advanced to 5:16 while the duration remained 5:00. The player now bounds displayed and saved times to the known duration and calculates rewind from there. Raw pace logs still show decoder time. The timeline test covers a ten-second rewind from this overrun, short videos, negative positions and unknown durations.
+
+Video and subtitle downloads now read both numeric and dated Retry-After values within their existing wait limits. A simulated server ten minutes behind the device requested three seconds. The subtitle request previously retried after 1.51 seconds and now waited 3.02 seconds. The local connection test also checks a dated four-second HTTP 429. On Series X the test server received a subtitle retry after 4.017 seconds and the external track loaded before playback ended.
+
+On the signed v0.2.87 package the AAC test reached one second past the three seek targets in 3.84, 2.00 and 3.14 seconds. Five consecutive remote samples showed 5:00 of 5:00 as the raw decoder clock reached 5:11. MediaEnded fired without intervention. The hold remains reproducible with either audio format. Library writes were not tested against a personal account.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.

@@ -1250,7 +1250,7 @@ namespace StremioXbox.Core
 
                                 if (code == 429 || code == 503)
                                 {
-                                    throw new ThrottledException(code, response.Headers.RetryAfter?.Delta);
+                                    throw new ThrottledException(code, HttpRetry.Delay(response));
                                 }
 
                                 if (code != 206)

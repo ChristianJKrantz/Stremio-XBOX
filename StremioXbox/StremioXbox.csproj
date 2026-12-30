@@ -65,7 +65,9 @@
     <Compile Include="Core\SubtitleKeys.cs" />
     <Compile Include="Core\BufferedHttpStream.cs" />
     <Compile Include="Core\MatroskaTiming.cs" />
+    <Compile Include="Core\PlaybackTimeline.cs" />
     <Compile Include="Core\SubtitleDownload.cs" />
+    <Compile Include="Core\HttpRetry.cs" />
     <Compile Include="Core\DisplayModeManager.cs" />
     <Compile Include="Core\FileLog.cs" />
     <Compile Include="Core\GamepadInput.cs" />

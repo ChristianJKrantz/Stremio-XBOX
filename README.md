@@ -246,7 +246,9 @@ Local checks run without an Xbox.
   server's speed and first-byte delay. Set `LIMIT` to simulate a connection cap.
 - Append `-- --recovery` or `-- --memory` to the benchmark command to test interrupted and mismatched responses or memory trimming and refill.
 - Append `-- --throttle` to check overlapping HTTP 429 delays, `-- --cancel` to test shutdown with stalled connections, `-- --handoff` to verify read-ahead survives seeks during active and stalled transfers, or `-- --large --edges` to check reads near the end of a large file. Set `TRACE_RANGES=1` to print request offsets and timing.
-- Append `-- --subtitles` to check caption size limits, stalled transfers and cancellation during retry delays.
+- Append `-- --subtitles` to check caption size limits, stalled transfers, cancellation and retry dates when the server clock differs from the device.
+- Append `-- --timeline` to check playback times and seek targets when the decoder clock passes the end, the duration is unknown or a clip is under one second.
+- Append `-- --views` to exercise 10,000 stream clones and check reporting across sample boundaries. Use `-- --allocations` to measure unfinished buffers during read-ahead.
 - Append `-- --small-reads` to time 8,192 cached 4 KiB reads, including byte verification.
 - Append `-- --large` to cross 2, 4, 32, 100 and 128 GiB offsets in a generated stream, then read at 16 MiB/s for `PLAY_SECONDS` (default 60). Add `--pressure` for a 32 MiB cache and `--dual` for a slower reader 150 MiB behind the video. Add `--reverse` to put that reader ahead so the positions cross. The benchmark generates only requested ranges.
 - Use `--parallel` in place of `--dual` to schedule the second reader independently at 64 KiB every 500 ms. The benchmark reports video completion separately from the time both readers finish. A late block means the read missed its 16 MiB/s deadline. This is a network simulation and does not measure frames dropped on Xbox.

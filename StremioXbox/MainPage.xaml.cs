@@ -294,7 +294,8 @@ namespace StremioXbox
                 Log("info", "Remote: seek to " + FormatTime(TimeSpan.FromSeconds(seconds)));
                 var ok = await SeekAndWaitAsync(session, TimeSpan.FromSeconds(seconds), true);
                 if (_mediaPlayer?.PlaybackSession != session) return "{\"seeked\":false}";
-                return "{\"seeked\":" + (ok ? "true" : "false") + ",\"position\":" + RemoteControl.Json(FormatTime(session.Position)) + "}";
+                var position = PlaybackTimeline.Position(session.Position, session.NaturalDuration);
+                return "{\"seeked\":" + (ok ? "true" : "false") + ",\"position\":" + RemoteControl.Json(FormatTime(position)) + "}";
             }
 
             if (path == "/log")
@@ -414,7 +415,7 @@ namespace StremioXbox
                     }
 
                     parts.Add("\"playback\":{\"state\":" + RemoteControl.Json(session.PlaybackState.ToString()) +
-                        ",\"position\":" + RemoteControl.Json(FormatTime(session.Position)) +
+                        ",\"position\":" + RemoteControl.Json(FormatTime(PlaybackTimeline.Position(session.Position, session.NaturalDuration))) +
                         ",\"duration\":" + RemoteControl.Json(FormatTime(session.NaturalDuration)) +
                         ",\"title\":" + RemoteControl.Json(_current?.DisplayTitle) +
                         ",\"audio\":" + RemoteControl.Json(audio) +
@@ -1531,8 +1532,9 @@ namespace StremioXbox
                 try
                 {
                     var position = _reopening ? _reopenPosition : (_scrubTarget ?? playback.Position);
-                    message["time"] = JsonValue.CreateNumberValue(Math.Round(position.TotalMilliseconds));
-                    message["duration"] = JsonValue.CreateNumberValue(Math.Round(playback.NaturalDuration.TotalMilliseconds));
+                    var duration = playback.NaturalDuration;
+                    message["time"] = JsonValue.CreateNumberValue(Math.Round(PlaybackTimeline.Position(position, duration).TotalMilliseconds));
+                    message["duration"] = JsonValue.CreateNumberValue(Math.Round(duration.TotalMilliseconds));
                     message["paused"] = JsonValue.CreateBooleanValue(playback.PlaybackState != MediaPlaybackState.Playing);
                 }
                 catch (Exception ex)
@@ -2136,7 +2138,7 @@ namespace StremioXbox
             _scrubTimer?.Stop();
             if (!_reopening)
             {
-                _reopenPosition = _scrubTarget ?? session.Position;
+                _reopenPosition = PlaybackTimeline.Position(_scrubTarget ?? session.Position, session.NaturalDuration);
                 _reopenWasPaused = session.PlaybackState != MediaPlaybackState.Playing;
                 _restoreSubtitle = oldItem != null ? CurrentSubtitleKey(oldItem) : null;
             }
@@ -3605,19 +3607,7 @@ namespace StremioXbox
                 _lastScrubStep = 0;
             }
 
-            var target = (_scrubTarget ?? session.Position) + TimeSpan.FromSeconds(seconds);
-            if (target < TimeSpan.Zero)
-            {
-                target = TimeSpan.Zero;
-            }
-
-            var duration = session.NaturalDuration;
-            if (duration > TimeSpan.Zero && target > duration - TimeSpan.FromSeconds(1))
-            {
-                target = duration > TimeSpan.FromSeconds(1) ? duration - TimeSpan.FromSeconds(1) : TimeSpan.Zero;
-            }
-
-            _scrubTarget = target;
+            _scrubTarget = PlaybackTimeline.Seek(_scrubTarget ?? session.Position, session.NaturalDuration, seconds);
             if (_scrubTimer == null)
             {
                 _scrubTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
@@ -4595,7 +4585,7 @@ namespace StremioXbox
             }
 
             var duration = session.NaturalDuration;
-            var position = session.Position;
+            var position = PlaybackTimeline.Position(session.Position, duration);
             OsdAction.Text = SkipIntro.Visibility == Visibility.Visible ? "Skip intro"
                 : UpNext.Visibility == Visibility.Visible ? "Next episode"
                 : paused || _scrubTarget.HasValue ? "Play" : "Pause";

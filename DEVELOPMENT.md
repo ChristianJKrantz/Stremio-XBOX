@@ -209,7 +209,19 @@ Video and subtitle downloads now read both numeric and dated Retry-After values 
 
 On the signed v0.2.87 package the AAC test reached one second past the three seek targets in 3.84, 2.00 and 3.14 seconds. Five consecutive remote samples showed 5:00 of 5:00 as the raw decoder clock reached 5:11. MediaEnded fired without intervention. The hold remains reproducible with either audio format. Library writes were not tested against a personal account.
 
+## v0.2.88
+
+The shell rechecks whether a field can still receive text and whether it belongs to the current dialog before handling a native keyboard reply. A separate suggestions dropdown can still use its search field. The 80 shell checks include a dialog opening after the focus request, an input inside that dialog and a text field changed to a checkbox.
+
+An Xbox WebView probe used a temporary search input with an instrumented focus method and added a dialog before the native reply arrived. The focus method ran behind the dialog on v0.2.87 and stayed untouched on the signed v0.2.88 package. This checks the focus callback without entering text or interacting with a personal account.
+
+The capped AAC test also compared pausing before the last seek, waiting 12 seconds at 4:10 and resuming. The cache had about six seconds ready before resuming. Playback then kept pace and ended without the previous hold. This is a diagnostic experiment only. The app does not insert a pause during seeks.
+
+Two further capped runs on v0.2.88 paused before seeking to 4:10. With five seconds of additional waiting after the seek, 37 MiB was ready shortly before resuming and playback ended normally. With no additional wait, the buffer was empty shortly after resuming and decoder time reached 5:15 before MediaEnded. The former run held 993 completed chunks near the end and the latter held 160. These single runs do not isolate memory trimming from the effect of extra buffering.
+
 ## Remaining work
+
+- Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.
 

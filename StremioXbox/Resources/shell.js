@@ -1018,7 +1018,11 @@
         var request = pendingField;
         cancelField();
         var element = request.element;
-        if (request.route !== location.hash || !element.isConnected || !isCandidate(element)) { return; }
+        if (request.route !== location.hash || !element.isConnected || !isTyping(element) || !isCandidate(element)) { return; }
+        // A dialog can open while the native keyboard focus pass is running.
+        // Search suggestions may be a separate dropdown owned by the field.
+        var overlay = openOverlay();
+        if (overlay && overlay.kind !== 'dropdown' && !overlay.root.contains(element)) { return; }
         refocusing = true;
         try {
             element.focus();

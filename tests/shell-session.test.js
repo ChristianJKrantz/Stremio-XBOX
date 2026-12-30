@@ -507,6 +507,25 @@ async function openPlayer() {
     focusField(field('checkbox'));
     check('L checkbox does not request keyboard', postsOf('textFocus').length === n);
 
+    const fieldQueries = document.querySelectorAll;
+    const modal = { children: [{}], contains: element => element === inDialog };
+    const inDialog = field('email');
+    const behind = focusField(search);
+    document.querySelectorAll = selector => selector === '.modals-container' ? [modal] : [];
+    restore(behind);
+    check('L a new dialog blocks a delayed search keyboard', focusedFields.length === 2);
+    const beforeInside = focusedFields.length;
+    const inside = focusField(inDialog);
+    restore(inside);
+    check('L a field inside the dialog can still focus', focusedFields.slice(beforeInside).join() === 'email');
+    document.querySelectorAll = fieldQueries;
+    const beforeChanged = focusedFields.length;
+    const changed = field('text');
+    const oldText = focusField(changed);
+    changed.type = 'checkbox';
+    restore(oldText);
+    check('L a repurposed field ignores stale keyboard replies', focusedFields.length === beforeChanged);
+
     // A pointer click changes the target even while a keyboard reply is in flight.
     const clicks = [];
     function button(textContent) {

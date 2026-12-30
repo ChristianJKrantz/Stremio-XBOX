@@ -104,6 +104,23 @@ internal static class Program
             return;
         }
 
+        if (Array.IndexOf(args, "--allocations") >= 0)
+        {
+            using (var growing = new HttpChunkCache(url, new Uri(url), FileSize, 6, 256L << 20, (level, text) => { }))
+            {
+                var peak = 0;
+                var timer = Stopwatch.StartNew();
+                while (growing.BufferedAheadBytes < (160L << 20))
+                {
+                    peak = Math.Max(peak, growing.PartialChunks);
+                    if (timer.Elapsed.TotalSeconds > 60) throw new TimeoutException("Read-ahead did not reach 160 MiB");
+                    await Task.Delay(10);
+                }
+                Console.WriteLine("Peak in-flight MiB {0}, elapsed {1} ms", peak, timer.ElapsedMilliseconds);
+                if (peak > 7) throw new Exception("More partial buffers than active workers");
+            }
+            return;
+        }
         if (Array.IndexOf(args, "--memory") >= 0)
         {
             await VerifyMemoryPressure(url);

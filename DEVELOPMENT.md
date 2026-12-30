@@ -159,6 +159,16 @@ On Series X the v0.2.81 candidate completed the five-minute synthetic 104 Mbps 4
 
 With a 40-second synthetic MKV and an external English SRT, v0.2.81 left the checkmark on the external track after switching to embedded captions. The signed v0.2.82 package moved the checkmark to Embedded while focus stayed on Off. A second playback with Off chosen manually stayed off after all 498 chunks were cached.
 
+## v0.2.83
+
+Each worker now allocates a partial chunk only when its response body reaches that chunk. The remaining range stays reserved for scheduling and cancellation without holding a byte array per chunk. Retries reuse the unfinished array. The status log reports partial and completed chunks separately.
+
+With six read-ahead workers, COLD_MS=100 and the default 25 MiB/s per connection, the new `--allocations` check sampled every 10 ms until 160 MiB was available. Peak unfinished buffers fell from 78 MiB in the baseline to 6 MiB in four runs. Elapsed time was 2,428 ms before and 2,376–2,478 ms after. These figures exclude complete chunks, pooled buffers and decoder allocations.
+
+A separate 128 GiB simulation at LIMIT=3, COLD_MS=300 and MBPS=9 verified 960 MiB and 120 independent secondary reads in 60 seconds. Peak completed cache size was 32 MiB. One primary read took 128 ms and peak lag was 189 ms. The cancellation, throttling, interrupted transfer, seek handoff, memory, tail, subtitle, small-read, audio, display, gamepad and 69 shell checks passed.
+
+The signed Series X build advanced one second beyond 180, 35 and 250 seconds in 4.04, 2.84 and 3.66 seconds including remote polling. Status samples showed 8, 8 and 5 partial chunks. App memory was 2,381 MiB at 4:30. One five-second interval advanced 4.4 seconds. Playback ended normally with no rebuffer event or error. Throughput exceeded the earlier run, so this does not isolate the cause of the intermittent end delay.
+
 ## Remaining work
 
 - Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.

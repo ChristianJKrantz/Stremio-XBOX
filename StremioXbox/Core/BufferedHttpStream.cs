@@ -300,6 +300,22 @@ namespace StremioXbox.Core
             return toEnd ? remaining : Math.Min(remaining, duration * bytes / size);
         }
 
+        internal int PartialChunks
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    var count = 0;
+                    foreach (var chunk in _chunks.Values)
+                    {
+                        if (chunk.Partial != null) count++;
+                    }
+                    return count;
+                }
+            }
+        }
+
         /// <summary>Gets the number of chunks held in memory.</summary>
         public int ChunksInMemory
         {
@@ -1165,13 +1181,10 @@ namespace StremioXbox.Core
         {
             var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
             var mine = cancel.Token; // Also cancelled when a seek leaves these chunks behind.
-            var buffers = new byte[run.Count][];
             lock (_lock)
             {
                 for (var i = 0; i < run.Count; i++)
                 {
-                    buffers[i] = (_pool.Count > 0 ? _pool.Pop() : null) ?? new byte[ChunkSize];
-                    run[i].Partial = buffers[i];
                     run[i].Received = 0;
                     run[i].Cancel = cancel;
                 }
@@ -1257,7 +1270,18 @@ namespace StremioXbox.Core
                                     while (done < run.Count)
                                     {
                                         var chunk = run[done];
-                                        var buffer = buffers[done];
+                                        // A range can span 16 MiB, but its body arrives in order.
+                                        // Keep one unfinished buffer per worker, including retries.
+                                        byte[] buffer;
+                                        lock (_lock)
+                                        {
+                                            mine.ThrowIfCancellationRequested();
+                                            if (chunk.Partial == null)
+                                            {
+                                                chunk.Partial = _pool.Count > 0 ? _pool.Pop() : new byte[ChunkSize];
+                                            }
+                                            buffer = chunk.Partial;
+                                        }
                                         var length = (int)Math.Min(ChunkSize, Size - (chunk.Index * ChunkSize));
                                         var offset = 0;
                                         while (offset < length)
@@ -1287,7 +1311,6 @@ namespace StremioXbox.Core
                                             return; // Closing.
                                         }
 
-                                        buffers[done] = null;
                                         done++;
                                         var elapsed = (DateTime.UtcNow - started).TotalMilliseconds;
                                         var slow = elapsed > 3000 * run.Count;
@@ -1369,13 +1392,12 @@ namespace StremioXbox.Core
                     {
                         var chunk = run[i];
                         chunk.Downloading = false;
-                        chunk.Partial = null;
                         chunk.Cancel = null;
-                        if (buffers[i] != null && !_memoryPressure && !_disposed)
+                        if (chunk.Partial != null && !_memoryPressure && !_disposed)
                         {
-                            _pool.Push(buffers[i]);
-                            buffers[i] = null;
+                            _pool.Push(chunk.Partial);
                         }
+                        chunk.Partial = null;
 
                         // Drop the failed one so the next read creates a fresh chunk and tries again, and the
                         // untouched ones nobody waits for, which read-ahead creates again.

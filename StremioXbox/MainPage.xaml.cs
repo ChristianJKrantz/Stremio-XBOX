@@ -3063,7 +3063,8 @@ namespace StremioXbox
                 var cache = _cache;
                 var transfer = cache == null
                     ? ", downloaded " + Read(() => session.DownloadProgress.ToString("P1"))
-                    : ", transferred " + Read(() => cache.DownloadedBytes >> 20) + " MiB, cached chunks " + Read(() => cache.ChunksInMemory);
+                    : ", transferred " + Read(() => cache.DownloadedBytes >> 20) + " MiB, cached chunks " + Read(() => cache.ChunksInMemory) +
+                        ", partial chunks " + Read(() => cache.PartialChunks);
                 Log("info", "Playback " + reason + ": " +
                     Read(() => session.Position.ToString(@"hh\:mm\:ss")) + " / " +
                     Read(() => session.NaturalDuration.ToString(@"hh\:mm\:ss")) +

@@ -255,6 +255,14 @@ On Xbox v0.2.92, Right then B after 220 ms exited a paused clip at 0:01. With v0
 
 In another v0.2.92 trial at 96 Mbps, pausing before the final long seek and waiting three seconds plus remote command overhead took 5.02 seconds through resume and 6.18 seconds to advance a second past the target. The clip ended normally with 993 cached chunks and 5,562 waited reads. No fixed seek delay was added.
 
+## v0.2.94
+
+Opening Audio & Subtitles cancels an unconfirmed seek. The same cancellation runs on background entry, audio reopen and teardown. Reopening uses the actual playback position. Background entry still needs a physical Home-button check.
+
+With a paused, unlinked 12-second clip, Right then X after 220 ms moved the player from 0:01 to 0:11 behind the subtitle panel on v0.2.93. It stayed at 0:01 on v0.2.94. All six Xbox sequences in tests/SeekPreview.ps1 passed using remote controller input. A subsequent deliberate seek landed at 0:11 and a cancelled rewind stayed there. All 80 shell tests passed.
+
+To repeat the panel checks, pause an unlinked, seekable test clip with audio between its start and end. Close any panels and run `./tests/SeekPreview.ps1 -Xbox <console> -TestTitle '<exact test clip title>'`. The script requires the configured remote connection.
+
 ## Remaining work
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.

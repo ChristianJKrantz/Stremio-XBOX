@@ -197,7 +197,7 @@ Any connected controller can take over. Press a button on the other controller t
 | X on the loading screen | Start from the beginning instead of resuming |
 | B | Close panel / cancel pending seek / hide card / stop |
 
-<sub>Same layout as the big console streaming apps. D-pad and trigger presses add up and apply once you stop, so one jump instead of many downloads. In the Audio & Subtitles panel ◀ ▶ switch columns.</sub>
+<sub>Same layout as the big console streaming apps. D-pad and trigger presses add up and apply once you stop, so one jump instead of many downloads. Opening Audio & Subtitles or leaving the app cancels a pending seek. In the panel ◀ ▶ switch columns.</sub>
 
 <sub>Testing on a Windows PC without a controller: arrows move, Enter selects (play/pause in the player), Esc or Backspace goes back, Home/End = LT/RT, PageUp/PageDown = LB/RB, Y and X open Audio & Subtitles, F1 shows the debug log, F4 plays a public sample video in the native player (with a pretend intro at 0:05–0:40) to try the player without a streaming server.</sub>
 

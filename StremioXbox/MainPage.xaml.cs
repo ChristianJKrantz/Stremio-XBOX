@@ -1812,11 +1812,7 @@ namespace StremioXbox
                     UpdateDisplayRequest(MediaPlaybackState.None);
                     if (_mediaPlayer != null)
                     {
-                        if (!_starting)
-                        {
-                            CommitScrub();
-                        }
-
+                        CancelScrub();
                         _mediaPlayer.Pause();
                         Log("info", "Paused: app went to the background");
                     }
@@ -2142,15 +2138,14 @@ namespace StremioXbox
 
             var session = player.PlaybackSession;
             var oldItem = player.Source as MediaPlaybackItem;
-            _scrubTimer?.Stop();
+            CancelScrub();
             if (!_reopening)
             {
-                _reopenPosition = PlaybackTimeline.Position(_scrubTarget ?? session.Position, session.NaturalDuration);
+                _reopenPosition = PlaybackTimeline.Position(session.Position, session.NaturalDuration);
                 _reopenWasPaused = session.PlaybackState != MediaPlaybackState.Playing;
                 _restoreSubtitle = oldItem != null ? CurrentSubtitleKey(oldItem) : null;
             }
 
-            _scrubTarget = null;
             _reopenFallback = previous;
             _reopening = true;
             _starting = true;
@@ -2802,8 +2797,7 @@ namespace StremioXbox
             _starting = false;
             _reopening = false;
             _hasPlayed = false;
-            _scrubTarget = null;
-            _scrubTimer?.Stop();
+            CancelScrub();
             _osdMessage = null;
             _videoSummary = null;
             CloseMenu();
@@ -3162,9 +3156,7 @@ namespace StremioXbox
 
                 if (_scrubTarget.HasValue)
                 {
-                    _scrubTimer?.Stop();
-                    _scrubTarget = null;
-                    _lastScrubStep = 0;
+                    CancelScrub();
                     ShowOsd();
                     return true;
                 }
@@ -3637,6 +3629,15 @@ namespace StremioXbox
             ShowOsd();
         }
 
+        // A preview belongs to the visible timeline. Never seek behind a panel or after leaving playback.
+        private void CancelScrub()
+        {
+            _scrubTimer?.Stop();
+            _scrubTarget = null;
+            _lastScrubStep = 0;
+            _scrubRepeats = 0;
+        }
+
         private void CommitScrub()
         {
             _scrubTimer?.Stop();
@@ -3716,6 +3717,7 @@ namespace StremioXbox
                 return;
             }
 
+            CancelScrub();
             _menuColumns[AudioColumn] = AudioEntries(item);
             _menuColumns[SubtitleColumn] = SubtitleEntries(item);
             for (var i = 0; i < _menuColumns.Length; i++)

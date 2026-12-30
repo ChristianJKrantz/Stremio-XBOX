@@ -196,6 +196,14 @@ namespace StremioXbox.Core
         // Inclusive last chunk for both initial scheduling and multi-chunk range expansion.
         private long ReadAheadEnd => _playheadChunk + (_memoryPressure ? Math.Min(_aheadChunks, PressureWindow - 1) : _aheadChunks);
 
+        // Rebuilding the full window immediately after a High -> Medium notification
+        // can exhaust the decoder's remaining headroom on the next seek.
+        internal void UpdateMemoryBudget(ulong used, ulong limit, bool forceTrim)
+        {
+            var threshold = _memoryPressure ? 0.60 : 0.80;
+            SetMemoryPressure(forceTrim || (limit > 0 && used >= limit * threshold));
+        }
+
         /// <summary>Release speculative storage while the system has a lower memory budget.</summary>
         public void SetMemoryPressure(bool constrained)
         {

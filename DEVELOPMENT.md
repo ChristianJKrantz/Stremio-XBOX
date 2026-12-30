@@ -133,7 +133,24 @@ With LIMIT=3, MBPS=9, COLD_MS=300 and PLAY_SECONDS=300, run SeekBenchmark with -
 | Requests / refusals | 471 / 9 | 756 / 8 |
 | Peak cached MiB | 32 | 32 |
 
+### Xbox Series X endurance check
+
+The signed v0.2.79 build played a five-minute synthetic 104 Mbps HEVC Main10 MKV over LAN at 3840×2160 and 23.976 Hz. The server delivered 3,901,838,536 bytes in 314 GET requests. Playback reached the end with no logged stalls or rebuffer events. Memory settled around 2,280–2,296 MiB of 3,328 MiB. Prebuffering took 7.0 seconds, followed by 1.1 seconds of muted playback and a 3.5-second restart seek. The SDR clip has a silent six-channel AC3 track. This run cannot establish HDR, audible output or dropped frames.
+
+Disabling the restart seek on the same build reduced initial buffering to 1.5 seconds on a faster transfer, but memory reached 2,995 MiB shortly after one minute. Playback advanced only 2.3 seconds in one five-second interval. Seeks to 180, 35 and 250 seconds each failed to advance within 20 seconds. Four High notifications were followed by allocation failures and process exit. Keep automatic restart enabled.
+
+## v0.2.80
+
+The cache checks memory every five seconds during playback and on system memory notifications. It trims at 80% usage or a system warning and waits until usage falls below 60% before expanding again. A regression test replays the pressure and partial recovery readings, verifies forced background trimming, then checks recovery and data integrity.
+
+The muted startup seek returns to the requested position and skips the forward jump near the end. Cache diagnostics show transferred MiB including repeated ranges, resident chunks, estimated contiguous buffer time and cumulative read waits. The OS download percentage applies only to direct playback.
+
+On Series X with automatic restart, the same synthetic clip advanced one second past targets of 180, 35 and 250 seconds after 4.74, 2.97 and 4.27 seconds respectively, including remote polling. This is a different startup mode from the failing diagnostic run above. At 4:31 the cache held 32 chunks at 2,810 MiB app usage. At 4:57 it still held 32 at 2,520 MiB. Playback paused near the end for about 19 seconds before completing. A repeat with only the seek to 250 seconds advanced past the target in 3.79 seconds and finished normally. Transfer rates around 93–102 Mbps were below the clip average during parts of both runs.
+
 ## Remaining work
+
+- Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.
+- Separate the buffer available to the furthest active reader from the contiguous bytes at the trailing reader. With restart disabled, the second position sometimes waited 170–250 MiB ahead while statistics showed over ten seconds buffered.
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.

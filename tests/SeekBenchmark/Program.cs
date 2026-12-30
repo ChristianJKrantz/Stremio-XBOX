@@ -432,8 +432,11 @@ internal static class Program
             var before = cache.ChunksInMemory;
             // The decoder asks for the MKV index while the system cuts the memory budget.
             var tailRead = ReadRange(cache, FileSize - (2 << 20), 2 << 20, "index");
-            cache.SetMemoryPressure(true);
-            cache.SetMemoryPressure(true);
+            cache.UpdateMemoryBudget(2600, 3328, false);
+            if (cache.AheadBytes <= (32L << 20)) throw new Exception("Premature trim");
+            cache.UpdateMemoryBudget(2781, 3328, false);
+            cache.UpdateMemoryBudget(2481, 3328, false);
+            if (cache.AheadBytes > (32L << 20)) throw new Exception("Premature cache expansion");
             await tailRead;
             if (cache.ChunksInMemory > 32 || cache.AheadBytes > (32L << 20))
             {
@@ -476,7 +479,11 @@ internal static class Program
                 throw new Exception("Expected one secondary chunk within the pressure budget");
             await ReadRange(cache, other + (1 << 20), 65536, "prefetched secondary data");
 
-            cache.SetMemoryPressure(false);
+            cache.UpdateMemoryBudget(1800, 3328, false);
+            if (cache.AheadBytes <= (32L << 20)) throw new Exception("Cache did not recover");
+            cache.UpdateMemoryBudget(1800, 3328, true);
+            if (cache.AheadBytes > (32L << 20)) throw new Exception("Forced trim ignored");
+            cache.UpdateMemoryBudget(1800, 3328, false);
             await WaitForBuffer(cache, 64L << 20);
             if (cache.AheadBytes != normalAhead)
             {

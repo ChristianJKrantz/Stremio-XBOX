@@ -1789,7 +1789,8 @@ namespace StremioXbox
         private void UpdateCacheBudget()
         {
             var level = MemoryManager.AppMemoryUsageLevel;
-            _cache?.SetMemoryPressure(_inBackground || level == AppMemoryUsageLevel.High ||
+            _cache?.UpdateMemoryBudget(MemoryManager.AppMemoryUsage, MemoryManager.AppMemoryUsageLimit,
+                _inBackground || level == AppMemoryUsageLevel.High ||
                 level == AppMemoryUsageLevel.OverLimit);
         }
 
@@ -2332,10 +2333,10 @@ namespace StremioXbox
         }
 
         // Same as a manual skip: once playing, jump forward, stay a second, and jump back.
-        private async Task RestartSeekAfterPlayAsync(MediaPlayer player, int seconds)
+        private async Task RestartSeekAfterPlayAsync(MediaPlayer player, int seconds, TimeSpan origin)
         {
             var session = player.PlaybackSession;
-            if (_cache == null || !session.CanSeek || session.NaturalDuration < TimeSpan.FromSeconds(seconds + 60))
+            if (_cache == null || !session.CanSeek || session.NaturalDuration < origin + TimeSpan.FromSeconds(seconds + 60))
             {
                 return;
             }
@@ -2353,11 +2354,18 @@ namespace StremioXbox
             }
 
             var from = session.Position;
+            // The first second played behind the curtain. Restore the requested position
+            // unless playback moved elsewhere during startup.
+            if (from < origin - TimeSpan.FromSeconds(2) || from > origin + TimeSpan.FromSeconds(5) ||
+                session.NaturalDuration <= from + TimeSpan.FromSeconds(seconds + 2))
+            {
+                return;
+            }
             Log("info", string.Format("Restart seek after play: +{0} s from {1:hh\\:mm\\:ss} (waited {2} ms for playback)", seconds, from, watch.ElapsedMilliseconds));
             watch.Restart();
             var forward = await SeekAndWaitAsync(session, from + TimeSpan.FromSeconds(seconds));
             await Task.Delay(1000);
-            var back = player == _mediaPlayer && await SeekAndWaitAsync(session, from);
+            var back = player == _mediaPlayer && await SeekAndWaitAsync(session, origin);
             Log(forward && back ? "info" : "warn", string.Format("Restart seek after play {0} in {1} ms",
                 forward && back ? "done" : "timed out", watch.ElapsedMilliseconds));
         }
@@ -2623,7 +2631,7 @@ namespace StremioXbox
                     LoadingText.Text = "Almost ready";
                     try
                     {
-                        await RestartSeekAfterPlayAsync(sender, restartSeek);
+                        await RestartSeekAfterPlayAsync(sender, restartSeek, origin);
                     }
                     finally
                     {
@@ -2882,6 +2890,7 @@ namespace StremioXbox
                 _diagnosticsTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
                 _diagnosticsTimer.Tick += (sender, e) =>
                 {
+                    UpdateCacheBudget();
                     LogPace();
                     SwitchToEmbeddedSubtitleWhenCached();
                     if (++_paceTicks % 6 == 0)
@@ -2946,7 +2955,7 @@ namespace StremioXbox
         }
 
         // Every 5 s: how far playback advanced against the wall clock (a stall shows as media < wall
-        // while Playing) and the download rate from DownloadProgress x file size.
+        // while Playing). Only direct streams use the player's download estimate.
         private void LogPace()
         {
             try
@@ -2958,10 +2967,11 @@ namespace StremioXbox
                 }
 
                 var position = session.Position;
+                var cache = _cache;
                 double download;
                 try
                 {
-                    download = session.DownloadProgress;
+                    download = cache == null ? session.DownloadProgress : -1;
                 }
                 catch (Exception)
                 {
@@ -2986,7 +2996,6 @@ namespace StremioXbox
                 var interrupted = _paceInterrupted || state == MediaPlaybackState.Paused || _scrubTarget.HasValue;
                 _paceInterrupted = state == MediaPlaybackState.Paused;
                 var rate = "n/a";
-                var cache = _cache;
                 if (cache != null)
                 {
                     var bytes = cache.DownloadedBytes;
@@ -2994,7 +3003,7 @@ namespace StremioXbox
                     _lastCacheBytes = bytes;
                     var ahead = cache.BufferedBytes(out var toEnd);
                     var aheadSeconds = HttpChunkCache.BufferedSeconds(ahead, cache.Size, position.TotalSeconds, session.NaturalDuration.TotalSeconds, toEnd);
-                    rate = string.Format("{0:0} Mbps, buffer {1} MB ({2:0} s), waited reads {3}", bytesPerSecond * 8 / 1000000, ahead >> 20, aheadSeconds, cache.WaitedReads);
+                    rate = string.Format("{0:0} Mbps, buffer {1} MiB (~{2:0} s), total waited reads {3}", bytesPerSecond * 8 / 1000000, ahead >> 20, aheadSeconds, cache.WaitedReads);
                     if (!interrupted && !_inBackground && _paceTicks > 1)
                     {
                         AdaptConnections(cache, bytesPerSecond * 8 / 1000000, ahead, session.NaturalDuration.TotalSeconds, toEnd);
@@ -3008,8 +3017,9 @@ namespace StremioXbox
 
                 var stalled = !interrupted && state == MediaPlaybackState.Playing && media < wall * 0.9;
                 Log(stalled ? "warn" : "info", string.Format(
-                    "Pace{0}: {1:hh\\:mm\\:ss} {2:+0.0;-0.0;0.0}s media / {3:0.0}s wall, download {4} ({5:P1}), {6}",
-                    stalled ? " STALL" : interrupted ? " (pause or seek)" : string.Empty, position, media, wall, rate, download, state));
+                    "Pace{0}: {1:hh\\:mm\\:ss} {2:+0.0;-0.0;0.0}s media / {3:0.0}s wall, download {4}{5}, {6}",
+                    stalled ? " STALL" : interrupted ? " (pause or seek)" : string.Empty, position, media, wall, rate,
+                    download >= 0 ? " (" + download.ToString("P1") + ")" : string.Empty, state));
                 if (cache != null)
                 {
                     Log("info", cache.TakeViewSummary());
@@ -3043,12 +3053,16 @@ namespace StremioXbox
                     return;
                 }
 
+                // Transfers include repeated ranges after seeks. The player only sees a local stream.
+                var cache = _cache;
+                var transfer = cache == null
+                    ? ", downloaded " + Read(() => session.DownloadProgress.ToString("P1"))
+                    : ", transferred " + Read(() => cache.DownloadedBytes >> 20) + " MiB, cached chunks " + Read(() => cache.ChunksInMemory);
                 Log("info", "Playback " + reason + ": " +
                     Read(() => session.Position.ToString(@"hh\:mm\:ss")) + " / " +
                     Read(() => session.NaturalDuration.ToString(@"hh\:mm\:ss")) +
                     ", state " + Read(() => session.PlaybackState) +
-                    ", downloaded " + Read(() => session.DownloadProgress.ToString("P1")) +
-                    ", memory " + Read(() => MemoryManager.AppMemoryUsage >> 20) + " / " + Read(() => MemoryManager.AppMemoryUsageLimit >> 20) + " MB");
+                    transfer + ", memory " + Read(() => MemoryManager.AppMemoryUsage >> 20) + " / " + Read(() => MemoryManager.AppMemoryUsageLimit >> 20) + " MiB");
             }
             catch (Exception ex)
             {

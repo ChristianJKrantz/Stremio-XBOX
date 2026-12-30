@@ -1531,7 +1531,8 @@ namespace StremioXbox
             {
                 try
                 {
-                    var position = _reopening ? _reopenPosition : (_scrubTarget ?? playback.Position);
+                    // A preview can still be cancelled or rejected by the player.
+                    var position = _reopening ? _reopenPosition : playback.Position;
                     var duration = playback.NaturalDuration;
                     message["time"] = JsonValue.CreateNumberValue(Math.Round(PlaybackTimeline.Position(position, duration).TotalMilliseconds));
                     message["duration"] = JsonValue.CreateNumberValue(Math.Round(duration.TotalMilliseconds));
@@ -3159,6 +3160,15 @@ namespace StremioXbox
                     return true;
                 }
 
+                if (_scrubTarget.HasValue)
+                {
+                    _scrubTimer?.Stop();
+                    _scrubTarget = null;
+                    _lastScrubStep = 0;
+                    ShowOsd();
+                    return true;
+                }
+
                 if (SkipIntro.Visibility == Visibility.Visible)
                 {
                     _skipIntroDismissed = true;
@@ -4596,6 +4606,7 @@ namespace StremioXbox
             OsdAction.Text = SkipIntro.Visibility == Visibility.Visible ? "Skip intro"
                 : UpNext.Visibility == Visibility.Visible ? "Next episode"
                 : paused || _scrubTarget.HasValue ? "Play" : "Pause";
+            OsdBackHint.Text = _scrubTarget.HasValue ? "Cancel" : "Back";
             OsdSeekHint.Text = "◀  ▶  " + _seekStep + " s";
             OsdTitle.Text = _current?.DisplayTitle ?? string.Empty;
             OsdSubtitle.Text = _current?.DisplaySubtitle ?? string.Empty;

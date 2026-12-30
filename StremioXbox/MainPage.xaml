@@ -153,7 +153,7 @@
                                 <Border Width="30" Height="30" CornerRadius="15" Background="#FF8988">
                                     <TextBlock Text="B" FontWeight="Bold" FontSize="20" Foreground="#101014" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
-                                <TextBlock Style="{StaticResource PadHint}" Text="Back" Margin="0"/>
+                                <TextBlock Style="{StaticResource PadHint}" x:Name="OsdBackHint" Text="Back" Margin="0"/>
                             </StackPanel>
                         </Viewbox>
                     </Grid>

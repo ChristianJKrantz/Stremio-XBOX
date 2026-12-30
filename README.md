@@ -195,7 +195,7 @@ Any connected controller can take over. Press a button on the other controller t
 | A on Skip intro | Skip the intro |
 | A on Up Next | Play the next episode |
 | X on the loading screen | Start from the beginning instead of resuming |
-| B | Close panel / hide card / stop |
+| B | Close panel / cancel pending seek / hide card / stop |
 
 <sub>Same layout as the big console streaming apps. D-pad and trigger presses add up and apply once you stop, so one jump instead of many downloads. In the Audio & Subtitles panel ◀ ▶ switch columns.</sub>
 

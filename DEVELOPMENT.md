@@ -247,6 +247,14 @@ On Xbox at 96 Mbps, the three MKV seeks resumed one second beyond the targets in
 
 Raising the final region to 116 Mbps on the same build gave 4.01, 1.86 and 2.99 seconds to advance beyond the seek targets. Waited reads held at 3,551 from 4:18, the cache held 993 chunks at 4:33 and the clip finished on time.
 
+## v0.2.93
+
+B cancels a pending D-pad or trigger seek while the preview is on screen. The controller hint changes to Cancel. Progress sent to the page uses the player position during preview. A committed seek still requests a prompt progress update.
+
+On Xbox v0.2.92, Right then B after 220 ms exited a paused clip at 0:01. With v0.2.93 the same input stayed paused at 0:01. Repeated forward and backward cancellations also preserved position. A normal seek committed to 0:11, a cancelled rewind stayed there and B stopped playback. During playback, Right twice then B left the clip playing at 0:03. Right then A committed the jump and playback ended normally. Only the two committed seeks appeared in the logs. These tests used an unlinked synthetic clip.
+
+In another v0.2.92 trial at 96 Mbps, pausing before the final long seek and waiting three seconds plus remote command overhead took 5.02 seconds through resume and 6.18 seconds to advance a second past the target. The clip ended normally with 993 cached chunks and 5,562 waited reads. No fixed seek delay was added.
+
 ## Remaining work
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.

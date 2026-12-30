@@ -121,6 +121,8 @@ namespace StremioXbox
         private volatile string _audioNote; // Set while choosing the first audio track, shown on the bar.
         private bool _hasPlayed;         // Play was called: from here on the position is worth saving.
         private DispatcherTimer _progressTimer;
+        private readonly DecoderWait _decoderWait = new DecoderWait();
+        private bool _lastPaused;
         private bool? _reportedPaused;
         private int _lastProgressTick;
         private string _nextLabel;       // Next episode, from Stremio; null when there is none.
@@ -1266,6 +1268,7 @@ namespace StremioXbox
             _hasPlayed = false;
             Curtain.Visibility = Visibility.Collapsed; // A playback closed during its restart seek leaves it up.
             Letterbox.Visibility = Visibility.Collapsed;
+            _lastPaused = false;
             _reportedPaused = null;
             _upNextDismissed = false;
             _skipIntroDismissed = false;
@@ -1449,15 +1452,23 @@ namespace StremioXbox
         private void UpdateLoading()
         {
             var state = MediaPlaybackState.None;
+            var stalled = false;
             try
             {
-                state = _mediaPlayer?.PlaybackSession?.PlaybackState ?? MediaPlaybackState.None;
+                var session = _mediaPlayer?.PlaybackSession;
+                state = session?.PlaybackState ?? MediaPlaybackState.None;
+                if (state == MediaPlaybackState.Playing && !_starting && !_inBackground &&
+                    !_scrubTarget.HasValue && _cache?.WaitingForData == true)
+                    stalled = _decoderWait.Update(session.Position, Environment.TickCount);
+                else
+                    _decoderWait.Reset();
             }
             catch (Exception)
             {
+                _decoderWait.Reset();
             }
 
-            var show = _preparing || _starting || state == MediaPlaybackState.Buffering || state == MediaPlaybackState.Opening;
+            var show = stalled || _preparing || _starting || state == MediaPlaybackState.Buffering || state == MediaPlaybackState.Opening;
             if (show && !_preparing && !_starting)
             {
                 LoadingText.Text = "Buffering";
@@ -1495,9 +1506,14 @@ namespace StremioXbox
                     return;
                 }
 
-                if (_inBackground && sender.PlaybackState == MediaPlaybackState.Playing)
+                var state = sender.PlaybackState;
+                if (!_starting && (state == MediaPlaybackState.Playing || state == MediaPlaybackState.Paused))
+                    _lastPaused = state == MediaPlaybackState.Paused;
+
+                if (_inBackground && state == MediaPlaybackState.Playing)
                 {
                     _mediaPlayer.Pause();
+                    _lastPaused = true;
                 }
 
                 if (sender.PlaybackState == MediaPlaybackState.Paused)
@@ -1536,7 +1552,7 @@ namespace StremioXbox
                     var duration = playback.NaturalDuration;
                     message["time"] = JsonValue.CreateNumberValue(Math.Round(PlaybackTimeline.Position(position, duration).TotalMilliseconds));
                     message["duration"] = JsonValue.CreateNumberValue(Math.Round(duration.TotalMilliseconds));
-                    message["paused"] = JsonValue.CreateBooleanValue(playback.PlaybackState != MediaPlaybackState.Playing);
+                    message["paused"] = JsonValue.CreateBooleanValue(_inBackground || PlaybackTimeline.IsPaused(playback.PlaybackState, _lastPaused));
                 }
                 catch (Exception ex)
                 {
@@ -1814,6 +1830,7 @@ namespace StremioXbox
                     {
                         CancelScrub();
                         _mediaPlayer.Pause();
+                        _lastPaused = true;
                         Log("info", "Paused: app went to the background");
                     }
 
@@ -2142,7 +2159,7 @@ namespace StremioXbox
             if (!_reopening)
             {
                 _reopenPosition = PlaybackTimeline.Position(session.Position, session.NaturalDuration);
-                _reopenWasPaused = session.PlaybackState != MediaPlaybackState.Playing;
+                _reopenWasPaused = PlaybackTimeline.IsPaused(session.PlaybackState, _lastPaused);
                 _restoreSubtitle = oldItem != null ? CurrentSubtitleKey(oldItem) : null;
             }
 
@@ -2633,6 +2650,7 @@ namespace StremioXbox
                 if (!_inBackground && !(reopened && _reopenWasPaused))
                 {
                     sender.Play();
+                    _lastPaused = false;
                 }
 
                 // The restart seek (see RestartSeekAfterPlayAsync) jumps ahead and back once playback runs. Done
@@ -3568,17 +3586,14 @@ namespace StremioXbox
             {
                 CommitScrub();
                 _mediaPlayer.Play(); // A after seeking: play from there.
+                _lastPaused = false;
                 return;
             }
 
-            if (session.PlaybackState == MediaPlaybackState.Playing)
-            {
-                _mediaPlayer.Pause();
-            }
-            else
-            {
-                _mediaPlayer.Play();
-            }
+            var pause = !PlaybackTimeline.IsPaused(session.PlaybackState, _lastPaused);
+            if (pause) _mediaPlayer.Pause();
+            else _mediaPlayer.Play();
+            _lastPaused = pause;
         }
 
         // LB / RB: jump 10 s right away (one press, one seek).
@@ -4594,7 +4609,7 @@ namespace StremioXbox
             }
 
             var state = session.PlaybackState;
-            var paused = state != MediaPlaybackState.Playing;
+            var paused = PlaybackTimeline.IsPaused(state, _lastPaused);
             if (!paused && !_scrubTarget.HasValue && DateTime.UtcNow >= _osdHideAt)
             {
                 _osdTimer.Stop();

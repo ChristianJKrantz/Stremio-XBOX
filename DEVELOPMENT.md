@@ -263,7 +263,17 @@ With a paused, unlinked 12-second clip, Right then X after 220 ms moved the play
 
 To repeat the panel checks, pause an unlinked, seekable test clip with audio between its start and end. Close any panels and run `./tests/SeekPreview.ps1 -Xbox <console> -TestTitle '<exact test clip title>'`. The script requires the configured remote connection.
 
+## v0.2.96
+
+The private 0.2.95 trial showed that the Xbox player can report Playing while its position stays at 0:29 and range reads retry. The app now shows Buffering when a decoder read is waiting and the sampled position has stayed unchanged for at least two seconds during playback. Progress, pause and loss of the wait clear the indicator. The explicit platform Buffering state uses the last playback choice for controls and audio reopen.
+
+On Xbox, two interrupted seeks into a 40-second synthetic MKV showed Buffering at 0:29 while the platform reported Playing. In one run Menu paused playback and the indicator cleared. After the data arrived, the clip stayed paused until resumed and then reached 0:31. In the other run playback recovered automatically to 0:31 with no indicator. The explicit platform Buffering state was covered by desktop tests. The Xbox did not report it during these interruptions.
+
+Tests covered clock movement, timer wrap, paused and playing seeks, and clearing waiting readers across 384 cancelled reads in 16 sessions. All 80 shell checks passed.
+
 ## Remaining work
+
+- Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 

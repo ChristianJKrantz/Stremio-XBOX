@@ -13,6 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using StremioXbox.Core;
+using Windows.Media.Playback;
 
 internal static class Program
 {
@@ -54,6 +55,22 @@ internal static class Program
                 PlaybackTimeline.Seek(At(0), At(0.5), 10) != At(0) ||
                 PlaybackTimeline.Seek(At(30), At(0), 10) != At(40))
                 throw new Exception("Unexpected position or seek target");
+            foreach (var paused in new[] { true, false })
+            {
+                if (PlaybackTimeline.IsPaused(MediaPlaybackState.Buffering, paused) != paused ||
+                    PlaybackTimeline.IsPaused(MediaPlaybackState.Playing, paused) ||
+                    !PlaybackTimeline.IsPaused(MediaPlaybackState.Paused, paused))
+                    throw new Exception("Playback intent lost during buffering");
+            }
+            var wait = new DecoderWait();
+            if (wait.Update(At(3), 0) || wait.Update(At(3), 1999) || !wait.Update(At(3), 2000) ||
+                wait.Update(At(4), 3000) || wait.Update(At(0), 6000))
+                throw new Exception("Unexpected buffering indicator during playback");
+            wait.Reset();
+            if (wait.Update(At(0), int.MaxValue) || !wait.Update(At(0), int.MinValue + 1999))
+                throw new Exception("Incorrect wait after reset or timer wrap");
+            Console.WriteLine("PASS decoder wait, recovery, reset and timer wrap");
+            Console.WriteLine("PASS paused and playing seeks through buffering");
             Console.WriteLine("PASS clock overrun, rewind, short clips and unknown duration");
             return;
         }
@@ -425,9 +442,11 @@ internal static class Program
                 watch.Restart();
                 cancel.Cancel();
                 for (int i = 0; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
+                if (!cache.WaitingForData) throw new Exception("Missing stalled reader");
                 if (reads[1].IsCompleted) throw new Exception("Independent read was interrupted");
                 cache.Dispose();
                 for (int i = 1; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
+                if (cache.WaitingForData) throw new Exception("Reader still waiting after cancellation");
                 while (Volatile.Read(ref Closed[round]) != Volatile.Read(ref Stalled[round]) && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
                 if (Closed[round] != Stalled[round]) throw new Exception("Stalled connection survived cache disposal on round " + round);
                 worst = Math.Max(worst, watch.ElapsedMilliseconds);

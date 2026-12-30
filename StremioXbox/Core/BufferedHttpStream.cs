@@ -79,6 +79,7 @@ namespace StremioXbox.Core
         private long _frontChunk; // The furthest recent read (the playhead trails the reads by up to 3 s).
         private long _downloadedBytes;
         private long _waitedReads;
+        private int _waitingReaders;
         private int _readCount;
         private int _waitLogs;
         private long _useCounter;
@@ -258,6 +259,8 @@ namespace StremioXbox.Core
 
         /// <summary>Gets the total bytes received from the network.</summary>
         public long DownloadedBytes => Interlocked.Read(ref _downloadedBytes);
+
+        internal bool WaitingForData => Volatile.Read(ref _waitingReaders) > 0;
 
         /// <summary>Gets how many player reads had to wait for the network (each one is a potential stall).</summary>
         public long WaitedReads => Interlocked.Read(ref _waitedReads);
@@ -500,6 +503,7 @@ namespace StremioXbox.Core
                     }
 
                     chunk.Waiters++;
+                    _waitingReaders++;
                     progress = chunk.Progress.Task;
                     EvictLocked();
                 }
@@ -526,6 +530,7 @@ namespace StremioXbox.Core
                     lock (_lock)
                     {
                         chunk.Waiters--;
+                        _waitingReaders--;
                     }
                 }
             }

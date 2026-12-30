@@ -1233,6 +1233,7 @@ namespace StremioXbox
             {
                 ["type"] = JsonValue.CreateStringValue("config"),
                 ["nativePlayer"] = JsonValue.CreateBooleanValue(_nativePlayerEnabled),
+                ["externalSubtitles"] = JsonValue.CreateBooleanValue(_attachSubtitles),
                 ["keyboardNav"] = JsonValue.CreateBooleanValue(!IsXbox),
                 ["reduceMotion"] = JsonValue.CreateBooleanValue(_motionOff),
             };
@@ -3419,6 +3420,7 @@ namespace StremioXbox
                 else if (button == PadButton.LeftShoulder)
                 {
                     _attachSubtitles = !_attachSubtitles;
+                    SendConfigToPage();
                     Log("info", "Attach external subtitles: " + (_attachSubtitles ? "ON" : "OFF") + " (applies to the next playback)");
                     UpdateDebugHeader();
                 }

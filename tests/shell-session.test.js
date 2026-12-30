@@ -223,11 +223,30 @@ async function openPlayer() {
 
     // D: B on the loading screen -> no play for that session, nothing left loaded.
     posts = []; coreLog = [];
+    const previousFetch = sandbox.fetch;
+    const previousProfile = sandbox.localStorage.getItem;
+    const pendingRequests = [];
+    sandbox.localStorage.getItem = () => JSON.stringify({ addons: ['one', 'two'].map(name => ({
+        transportUrl: 'https://' + name + '.example/manifest.json', manifest: { resources: ['subtitles'] }
+    })) });
+    sandbox.fetch = (url, options) => {
+        pendingRequests.push(options.signal);
+        const wait = () => new Promise((resolve, reject) => {
+            options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+        return url.includes('one.example') ? Promise.resolve({ ok: true, json: wait }) : wait();
+    };
     await openPlayer();
     const prep2 = await waitFor(function () { return postsOf('preparing')[0]; }, 3000);
     send({ type: 'player', event: 'ended', session: prep2.session - 1 });
     check('D stale end cannot dismiss new loading screen', postsOf('playerIdle').length === 0, posts);
+    check('D stale events leave both providers and metadata running',
+        pendingRequests.length === 3 && pendingRequests.every(signal => !signal.aborted), pendingRequests.length);
     send({ type: 'player', event: 'cancel', session: prep2.session });
+    check('D cancellation immediately aborts pending headers and response bodies',
+        pendingRequests.length === 3 && pendingRequests.every(signal => signal.aborted));
+    sandbox.fetch = previousFetch;
+    sandbox.localStorage.getItem = previousProfile;
     await sleep(6000);
     check('D cancelled stream never posts play', postsOf('play').length === 0, posts.map(function (p) { return p.type; }));
     const acts = actions();
@@ -429,6 +448,30 @@ async function openPlayer() {
     check('J stalled subtitle body aborted', aborted, [location.hash, posts.map(p => p.text || p.type), actions()]);
     check('J playback continues after subtitle timeout', !!recovered);
     if (recovered) { send({ type: 'player', event: 'stopped', session: recovered.session }); }
+
+    // Turning external subtitles off should avoid waiting for providers entirely.
+    posts = [];
+    const requested = [];
+    sandbox.fetch = url => {
+        requested.push(url);
+        return Promise.resolve({ ok: true, json: () => ({ meta: { country: 'France' }, subtitles: [] }) });
+    };
+    send({ type: 'config', nativePlayer: true, externalSubtitles: false });
+    await openPlayer();
+    const noCaptions = await waitFor(() => postsOf('play')[0], 2500);
+    check('J disabled subtitles skip providers and preserve country lookup', noCaptions &&
+        noCaptions.country === 'France' && !noCaptions.subtitles.length &&
+        requested.length === 1 && requested[0].includes('/meta/'), requested);
+    if (noCaptions) { send({ type: 'player', event: 'stopped', session: noCaptions.session }); }
+    posts = [];
+    requested.length = 0;
+    send({ type: 'config', nativePlayer: true, externalSubtitles: true });
+    await openPlayer();
+    const restoredCaptions = await waitFor(() => postsOf('play')[0], 2500);
+    check('J enabling subtitles restores provider lookup on the next stream',
+        restoredCaptions && requested.filter(url => url.includes('/subtitles/')).length === 1, requested);
+    if (restoredCaptions) { send({ type: 'player', event: 'stopped', session: restoredCaptions.session }); }
+    sandbox.fetch = previousFetch;
 
     // Standalone videos have no catalog id, but still need subtitle filtering and limits.
     posts = [];

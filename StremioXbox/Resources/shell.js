@@ -12,6 +12,7 @@
 
     var host = window.chrome && window.chrome.webview;
     var nativePlayerEnabled = true;
+    var externalSubtitles = true;
 
     // Stremio Web treats any page with window.chrome.webview as running inside Stremio's own
     // desktop shell (stremio-web/src/common/Platform/shell/useShell.ts: active = !!chrome.webview)
@@ -121,6 +122,7 @@
                 var message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
                 if (message && message.type === 'config') {
                     nativePlayerEnabled = message.nativePlayer !== false;
+                    externalSubtitles = message.externalSubtitles !== false;
                     keyboardNavigation = message.keyboardNav === true;
                     setReducedMotion(message.reduceMotion === true);
                     log('info', 'Native player ' + (nativePlayerEnabled ? 'enabled' : 'disabled') + ', keyboard navigation ' + (keyboardNavigation ? 'on' : 'off'));
@@ -1520,22 +1522,27 @@
         });
     }
 
-    function fetchWithTimeout(url, ms) {
+    function fetchWithTimeout(s, url, ms) {
         var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        if (controller) { s.requests.add(controller); }
         var timer = setTimeout(function () { if (controller) { controller.abort(); } }, ms);
-        return fetch(url, controller ? { signal: controller.signal } : {}).then(function (response) {
+        return Promise.resolve().then(function () {
+            return fetch(url, controller ? { signal: controller.signal } : {});
+        }).then(function (response) {
             if (!response.ok) {
                 throw new Error('HTTP ' + response.status);
             }
             return response.json();
         }).finally(function () {
             clearTimeout(timer);
+            if (controller) { s.requests.delete(controller); }
         });
     }
 
     // Returns [{url, lang, label}], subtitles bundled with the stream first, then addon results,
     // with the user's preferred subtitle language (Stremio setting) sorted to the top.
-    function collectSubtitles(stream, type, videoId) {
+    function collectSubtitles(s, stream, type, videoId) {
+        if (!externalSubtitles) { return Promise.resolve([]); }
         var bundled = Array.isArray(stream.subtitles) ? stream.subtitles : [];
         var list = bundled.filter(function (sub) { return sub && typeof sub.url === 'string' && sub.url; }).map(function (sub) {
             return { url: sub.url, lang: sub.lang || '', label: (sub.lang || '?') + ' (stream)' };
@@ -1549,16 +1556,18 @@
             var base = addon.transportUrl.replace(/\/manifest\.json$/, '');
             var name = (addon.manifest && addon.manifest.name) || 'addon';
             var url = base + '/subtitles/' + encodeURIComponent(type) + '/' + encodeURIComponent(videoId) + '.json';
-            return fetchWithTimeout(url, SUBTITLE_TIMEOUT_MS).then(function (result) {
+            return fetchWithTimeout(s, url, SUBTITLE_TIMEOUT_MS).then(function (result) {
                 return (result.subtitles || []).filter(function (sub) { return sub && sub.url; }).map(function (sub) {
                     return { url: sub.url, lang: sub.lang || '', label: (sub.lang || '?') + ' (' + name + ')' };
                 });
             }).catch(function (e) {
+                if (s !== session) { return []; }
                 log('warn', 'Subtitles from ' + name + ' failed: ' + format(e));
                 return [];
             });
         });
         return Promise.all(requests).then(function (results) {
+            if (s !== session) { return []; }
             results.forEach(function (result) { list = list.concat(result); });
             var preferred = profile.settings && profile.settings.subtitlesLanguage;
             // The preferred language first, then English (a foreign title plays with English subtitles),
@@ -1641,15 +1650,16 @@
     // The title's main country of production (Cinemeta lists it first: "Japan, United States"). The app
     // uses it to tell a foreign-language title, played in its original language with English subtitles.
     var COUNTRY_TIMEOUT_MS = 3000;
-    function titleCountry(type, id) {
+    function titleCountry(s, type, id) {
         if (!/^tt\d+$/.test(id || '') || (type !== 'movie' && type !== 'series')) {
             return Promise.resolve('');
         }
         var url = 'https://v3-cinemeta.strem.io/meta/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json';
-        return fetchWithTimeout(url, COUNTRY_TIMEOUT_MS).then(function (result) {
+        return fetchWithTimeout(s, url, COUNTRY_TIMEOUT_MS).then(function (result) {
             var country = result && result.meta && result.meta.country;
             return typeof country === 'string' ? country.split(',')[0].trim() : '';
         }).catch(function (e) {
+            if (s !== session) { return ''; }
             log('warn', 'Country of the title unknown: ' + format(e));
             return '';
         });
@@ -1690,6 +1700,7 @@
         lastSessionId = Math.max(lastSessionId + 1, Date.now());
         session = {
             id: lastSessionId,
+            requests: new Set(),
             loadArgs: loadArgs,
             videoId: loadArgs.streamRequest ? loadArgs.streamRequest.path.id : null,
             loadRequested: false,
@@ -1854,6 +1865,9 @@
     }
 
     function endSession(s, message) {
+        // Keep each provider's timeout independent, but stop all outstanding reads on exit.
+        s.requests.forEach(function (controller) { controller.abort(); });
+        s.requests.clear();
         reportTime(s, message);
         if (s.timer) {
             clearInterval(s.timer);
@@ -2131,7 +2145,7 @@
                 watchNext(s, info.next, info.intro);
             }
 
-            Promise.all([collectSubtitles(stream, type, videoId), loadSession(s), stremioSettings(), titleCountry(type, parts[4] || '')]).then(function (results) {
+            Promise.all([collectSubtitles(s, stream, type, videoId), loadSession(s), stremioSettings(), titleCountry(s, type, parts[4] || '')]).then(function (results) {
                 if (s !== session) { return; }
                 var info = describeSession(results[1], s);
                 info.country = results[3] || '';

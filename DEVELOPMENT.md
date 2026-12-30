@@ -277,6 +277,12 @@ After Ended or Next, the current session stays alive briefly while the shell che
 
 The isolated shell tests reproduced a late TimeChanged after Ended, a stale stop position after Next, and an old history callback interrupting the next subtitle request before it started. All 83 checks passed twice after the fix. On Xbox the same unlinked 12-second clip returned to Home four times after cancellation while opening, stop at 0:01, seek to 0:11 and end, and uninterrupted playback. These checks did not write to a signed-in library.
 
+## v0.2.98
+
+External subtitles Off now skips provider lookups and bundled external files before the native player starts. The title country lookup remains available for audio selection. Each playback session owns its active subtitle and title requests. Closing the session aborts both pending headers and response bodies without affecting a newer session.
+
+Two isolated regressions reproduced unnecessary provider requests while disabled and three outstanding requests after cancellation. All 87 shell checks passed after the fixes. On Xbox a synthetic MKV showed only Off and its embedded track with external subtitles disabled. Restoring On added the stream caption and produced one external SRT request across both playbacks. The provider and country lookups were tested with simulated endpoints.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

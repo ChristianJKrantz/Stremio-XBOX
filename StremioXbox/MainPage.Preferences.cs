@@ -113,6 +113,7 @@ namespace StremioXbox
                     case 3:
                         _attachSubtitles = !_attachSubtitles;
                         SaveSetting("externalSubtitles", _attachSubtitles);
+                        SendConfigToPage();
                         break;
                     case 4:
                         _showStats = !_showStats;

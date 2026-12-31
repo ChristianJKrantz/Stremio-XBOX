@@ -87,7 +87,7 @@ namespace StremioXbox.Core
         private bool _stopStale; // Set by SeekStarted(true); used up by the first read at the new position.
         private long _seekOrigin = -1;
         private int _seekTick;
-        private long _seekReserve;
+        private SeekBudget _seekBudget;
         private long _tailProbe = -1;
         private int _tailRun;
         private volatile bool _holdReadAhead;
@@ -455,14 +455,15 @@ namespace StremioXbox.Core
             int seek;
             lock (_lock)
             {
+                var wasSeeking = _stopStale;
                 var previous = _playheadChunk;
                 stale = MovePlayheadLocked(index);
                 seek = _seekTick;
-                if (_seekReserve > 0 && !_stopStale)
+                if (wasSeeking && !_stopStale)
                 {
                     if (index == _playheadChunk && index > previous + 64 && !_chunks.ContainsKey(index))
-                        reserve = _seekReserve;
-                    _seekReserve = 0;
+                        reserve = _seekBudget.Reserve(Size - position);
+                    _seekBudget = default;
                 }
             }
 
@@ -754,7 +755,7 @@ namespace StremioXbox.Core
         /// next jump of the window also stops downloads left behind. The page's own short probe seeks pass
         /// false: they jump back a second later, and stopping the downloads there drained the buffer.
         /// </summary>
-        public void SeekStarted(bool stopOldDownloads = false, long reserveBytes = 0)
+        internal void SeekStarted(bool stopOldDownloads = false, SeekBudget budget = default)
         {
             lock (_lock)
             {
@@ -764,7 +765,7 @@ namespace StremioXbox.Core
                 _tailRun = 0;
                 _seekOrigin = _lastReadChunk;
                 _seekTick = Environment.TickCount;
-                _seekReserve = reserveBytes;
+                _seekBudget = budget;
                 _lastReadChunk = -1;
                 _stopStale = stopOldDownloads;
             }

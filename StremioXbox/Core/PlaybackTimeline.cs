@@ -22,6 +22,29 @@ namespace StremioXbox.Core
         public void Reset() => _position = null;
     }
 
+    // A variable-bitrate ending can be much heavier or lighter than the file average.
+    // Capture the network sample at seek time and wait for the actual decoder byte offset.
+    internal readonly struct SeekBudget
+    {
+        private readonly double _seconds;
+        private readonly double _bytesPerSecond;
+
+        internal SeekBudget(double duration, double position, double target, double bytesPerSecond, uint sampleAgeMs)
+        {
+            _seconds = duration - target;
+            _bytesPerSecond = target - position >= 90 && sampleAgeMs <= 30000 ? bytesPerSecond : 0;
+        }
+
+        internal long Reserve(long remainingBytes)
+        {
+            if (_bytesPerSecond <= 0 || _seconds < 10 || _seconds > 60 || remainingBytes < 8000000 * _seconds)
+                return 0;
+
+            var deficit = remainingBytes - _bytesPerSecond * _seconds;
+            return (long)Math.Max(0, Math.Min(40L << 20, deficit));
+        }
+    }
+
     internal static class PlaybackTimeline
     {
         // Buffering can follow a seek from either a paused or a playing session.
@@ -36,20 +59,6 @@ namespace StremioXbox.Core
         {
             if (value < TimeSpan.Zero) return TimeSpan.Zero;
             return duration > TimeSpan.Zero && value > duration ? duration : value;
-        }
-
-        // High-bitrate MKV can stall at the end after a large cold seek.
-        // Cover the estimated shortfall over the remaining segment, within a small cap.
-        internal static long SeekReserve(long size, double duration, double position, double target,
-            double bytesPerSecond, uint sampleAgeMs)
-        {
-            var remaining = duration - target;
-            if (duration <= 0 || remaining < 10 || remaining > 60 || target - position < 90 ||
-                sampleAgeMs > 30000 || bytesPerSecond <= 0) return 0;
-
-            var rate = size / duration;
-            if (rate < 8000000 || rate <= bytesPerSecond) return 0;
-            return (long)Math.Min(40L << 20, (rate - bytesPerSecond) * remaining);
         }
 
         public static TimeSpan Seek(TimeSpan from, TimeSpan duration, double seconds)

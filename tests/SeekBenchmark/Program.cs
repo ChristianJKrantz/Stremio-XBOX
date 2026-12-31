@@ -99,26 +99,27 @@ internal static class Program
         {
             const long mib = 1L << 20;
             long Reserve(double target = 250, double from = 40, double speed = 12000000,
-                uint age = 0, long size = 3900000000L) =>
-                PlaybackTimeline.SeekReserve(size, 300, from, target, speed, age);
-            if (Reserve() != 40 * mib || Reserve(280) != 20000000 || Reserve(295) != 0 ||
+                uint age = 0, long tail = 650000000) =>
+                new SeekBudget(300, from, target, speed, age).Reserve(tail);
+            if (Reserve() != 40 * mib || Reserve(280, tail: 260000000) != 20000000 || Reserve(295) != 0 ||
                 Reserve(180) != 0 || Reserve(from: 200) != 0 || Reserve(from: 270) != 0 ||
                 Reserve(speed: 13000000) != 0 || Reserve(speed: 0) != 0 || Reserve(age: 30001) != 0 ||
-                Reserve(speed: 1000000, size: 900000000) != 0)
+                Reserve(speed: 1000000, tail: 150000000) != 0 || Reserve(tail: 580000000) != 0 ||
+                Reserve(tail: 660000000) != 40 * mib || default(SeekBudget).Reserve(660000000) != 0)
                 throw new Exception("Unexpected seek reserve");
             using (var reserveCache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 16 * mib, (level, message) => { }))
             {
                 await ReadRange(reserveCache, 0, 4096, "open");
-                reserveCache.SeekStarted(true, 4 * mib);
+                reserveCache.SeekStarted(true, new SeekBudget(300, 40, 250, (FileSize - 260 * mib) / 50.0, 0));
                 var cold = await ReadRange(reserveCache, 256 * mib, 4096, "cold seek");
                 var buffered = reserveCache.BufferedAheadBytes;
                 if (ColdMs <= 200 && buffered < 4 * mib) throw new Exception("Seek reserve missing");
-                reserveCache.SeekStarted(true, 4 * mib);
+                reserveCache.SeekStarted(true, new SeekBudget(300, 40, 250, (FileSize - 260 * mib) / 50.0, 0));
                 var warm = await ReadRange(reserveCache, 256 * mib, 4096, "warm seek");
                 if (warm > 100) throw new Exception("Cached seek held");
                 using (var cancel = new CancellationTokenSource())
                 {
-                    reserveCache.SeekStarted(true, 16 * mib);
+                    reserveCache.SeekStarted(true, new SeekBudget(300, 40, 250, 12000000, 0));
                     var pending = reserveCache.ReadAsync(640 * mib, new Windows.Storage.Streams.Buffer(64), 0, 64, cancel.Token);
                     if (!reserveCache.WaitingForData) throw new Exception("Invisible reserve wait");
                     cancel.Cancel();

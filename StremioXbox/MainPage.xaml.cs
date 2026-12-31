@@ -2440,15 +2440,15 @@ namespace StremioXbox
         private void ApplySeek(MediaPlaybackSession session, TimeSpan target, bool stopOldDownloads)
         {
             _paceInterrupted = true;
-            long reserve = 0;
+            var budget = default(SeekBudget);
             if (stopOldDownloads && !_starting && _contentType == "video/x-matroska" &&
                 session.PlaybackState == MediaPlaybackState.Playing)
             {
-                reserve = PlaybackTimeline.SeekReserve(_fileSize, session.NaturalDuration.TotalSeconds,
+                budget = new SeekBudget(session.NaturalDuration.TotalSeconds,
                     session.Position.TotalSeconds, target.TotalSeconds, _seekDownloadRate,
                     unchecked((uint)(Environment.TickCount - _seekRateTick)));
             }
-            _cache?.SeekStarted(stopOldDownloads, reserve);
+            _cache?.SeekStarted(stopOldDownloads, budget);
             session.Position = target;
         }
 

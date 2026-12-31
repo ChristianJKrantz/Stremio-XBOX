@@ -289,6 +289,12 @@ Subtitle ranking uses the current player settings once the parallel lookups fini
 
 The isolated tests reproduced three failures on v0.2.98, including a preparation screen stranded by an invalid manifest. All 91 shell checks passed after the changes, including a Brazilian Portuguese preference and a stale local profile. On Xbox an unlinked clip with eight local SRT files requested three English and three French variants. The menu showed six tracks and retained the selected French track after reopening.
 
+## v0.2.100
+
+Automatic selection now compares external captions in request order. During startup an earlier pending match may take priority, but playback never waits on a new caption timer. Once startup finishes, the best available track can be used immediately.
+
+On Xbox a French-audio MKV with three English SRT files and a two-second delay on the first file selected track 2 on v0.2.99 and track 1 on v0.2.100. A short clip with an 11-second delay started with a ready fallback. Selecting another caption before the delayed file arrived preserved selection and focus as the menu reordered. Desktop checks cover earlier matching languages, unrelated downloads and completed requests. All 91 shell checks passed.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

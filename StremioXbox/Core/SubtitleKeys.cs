@@ -59,11 +59,11 @@ namespace StremioXbox.Core
         public void Add(string label, string language) => _languages.Add(label, language);
         public bool Finish(string label) => _languages.Remove(label);
 
-        public bool HasLanguage(string preferred, System.Func<string, string, bool> matches)
+        public bool HasLanguage(string preferred, Func<string, string, bool> matches, Func<string, bool> include = null)
         {
-            foreach (var language in _languages.Values)
+            foreach (var entry in _languages)
             {
-                if (matches(language, preferred)) return true;
+                if ((include == null || include(entry.Key)) && matches(entry.Value, preferred)) return true;
             }
 
             return false;

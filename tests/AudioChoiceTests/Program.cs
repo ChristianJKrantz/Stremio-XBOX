@@ -70,8 +70,14 @@ internal static class Program
         pending.Add("First", "en");
         pending.Add("Second", "EN");
         Func<string, string, bool> matches = (a, b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        var order = new Dictionary<string, int> { ["French"] = 0, ["First"] = 1, ["Second"] = 2 };
+        if (!pending.HasLanguage("en", matches, label => order[label] < 2) ||
+            pending.HasLanguage("en", matches, label => order[label] < 1))
+            throw new Exception("Only earlier matching captions should defer automatic selection");
         if (!pending.Finish("First") || pending.Finish("First") || !pending.HasLanguage("en", matches))
             throw new Exception("A duplicate result consumed another provider");
+        if (pending.HasLanguage("en", matches, label => order[label] < 2))
+            throw new Exception("Completed first choice still blocks fallback");
         var fresh = new PendingSubtitles();
         fresh.Add("Second", "en");
         pending.Finish("Second");

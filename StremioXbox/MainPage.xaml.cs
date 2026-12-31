@@ -2707,6 +2707,9 @@ namespace StremioXbox
                 _reopening = false;
                 _reopenFallback = -1;
                 _hasPlayed = true;
+                // Use the best ready fallback now, even if the first download is still pending.
+                if (!reopened && sender.Source is MediaPlaybackItem readyItem)
+                    AutoSelectSubtitles(readyItem);
                 AddOsdNote(_audioNote);
                 _audioNote = null;
                 UpdateLoading();
@@ -4141,18 +4144,28 @@ namespace StremioXbox
                 // cached, or when no downloaded one in the language comes.
                 var tracks = item.TimedMetadataTracks;
                 var external = -1;
+                var bestOrder = int.MaxValue;
                 for (var i = 0; i < tracks.Count; i++)
                 {
                     if (IsSubtitleTrack(tracks[i]) && !IsForcedSubtitle(tracks[i]) &&
                         IsExternalSubtitle(tracks[i], out var externalLanguage) && LanguageMatches(externalLanguage, language))
                     {
-                        external = i;
-                        break;
+                        var order = _externalSubtitleOrder[tracks[i].Label];
+                        if (order < bestOrder)
+                        {
+                            external = i;
+                            bestOrder = order;
+                        }
                     }
                 }
 
                 var embedded = BestEmbeddedSubtitle(tracks, language);
                 var cached = _cache?.CachedToEnd == true;
+                // Parallel requests can finish out of order. Only defer during existing startup work.
+                if (_starting && !_reopening && external >= 0 && !(cached && embedded >= 0) &&
+                    _pendingSubtitles.HasLanguage(language, LanguageMatches, label => _externalSubtitleOrder[label] < bestOrder))
+                    return;
+
                 var expectExternal = _pendingSubtitles.HasLanguage(language, LanguageMatches);
                 if (external < 0 && embedded >= 0 && !cached && expectExternal && !_embeddedSubtitleAllowed)
                 {

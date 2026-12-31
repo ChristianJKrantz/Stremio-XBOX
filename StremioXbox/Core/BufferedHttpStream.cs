@@ -87,6 +87,7 @@ namespace StremioXbox.Core
         private bool _stopStale; // Set by SeekStarted(true); used up by the first read at the new position.
         private long _seekOrigin = -1;
         private int _seekTick;
+        private long _seekReserve;
         private long _tailProbe = -1;
         private int _tailRun;
         private volatile bool _holdReadAhead;
@@ -448,12 +449,30 @@ namespace StremioXbox.Core
             }
 
             List<CancellationTokenSource> stale;
+            // Only the first uncached read at a new forward window may wait.
+            // Old decoder reads and probes of the file header or tail stay immediate.
+            long reserve = 0;
+            int seek;
             lock (_lock)
             {
+                var previous = _playheadChunk;
                 stale = MovePlayheadLocked(index);
+                seek = _seekTick;
+                if (_seekReserve > 0 && !_stopStale)
+                {
+                    if (index == _playheadChunk && index > previous + 64 && !_chunks.ContainsKey(index))
+                        reserve = _seekReserve;
+                    _seekReserve = 0;
+                }
             }
 
             CancelDownloads(stale);
+            if (reserve > 0)
+            {
+                lock (_lock) _waitingReaders++;
+                try { await BufferSeekAsync(index, seek, reserve, token); }
+                finally { lock (_lock) _waitingReaders--; }
+            }
 
             string state = null;
             var started = DateTime.UtcNow;
@@ -536,6 +555,28 @@ namespace StremioXbox.Core
                     }
                 }
             }
+        }
+
+        private async Task BufferSeekAsync(long index, int seek, long reserve, CancellationToken token)
+        {
+            var watch = Stopwatch.StartNew();
+            long bytes = 0;
+            Wake();
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _cts.Token))
+            {
+                while (watch.ElapsedMilliseconds < 3400)
+                {
+                    lock (_lock)
+                    {
+                        if (_seekTick != seek || _playheadChunk != index || TightWindow) break;
+                        bytes = ContiguousBytesLocked(index, out var end);
+                        // Fall back to normal urgent scheduling if read-ahead cannot start.
+                        if (end || bytes >= reserve || (bytes == 0 && watch.ElapsedMilliseconds >= 900)) break;
+                    }
+                    await Task.Delay(40, linked.Token);
+                }
+            }
+            _log("info", $"Seek reserve {bytes >> 20} MiB in {watch.ElapsedMilliseconds} ms");
         }
 
         // Copies what is in memory at offset: the finished chunk, or the part of it already downloaded.
@@ -713,7 +754,7 @@ namespace StremioXbox.Core
         /// next jump of the window also stops downloads left behind. The page's own short probe seeks pass
         /// false: they jump back a second later, and stopping the downloads there drained the buffer.
         /// </summary>
-        public void SeekStarted(bool stopOldDownloads = false)
+        public void SeekStarted(bool stopOldDownloads = false, long reserveBytes = 0)
         {
             lock (_lock)
             {
@@ -723,6 +764,7 @@ namespace StremioXbox.Core
                 _tailRun = 0;
                 _seekOrigin = _lastReadChunk;
                 _seekTick = Environment.TickCount;
+                _seekReserve = reserveBytes;
                 _lastReadChunk = -1;
                 _stopStale = stopOldDownloads;
             }

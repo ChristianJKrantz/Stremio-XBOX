@@ -89,6 +89,8 @@ namespace StremioXbox
         private int? _lastBackTick;
         private bool _pageAtHome = true; // From shell.js route messages.
         private long _lastCacheBytes;
+        private double _seekDownloadRate;
+        private int _seekRateTick;
 
         // More connections when the download falls behind the file's bitrate (see AdaptConnections).
         private int _slowChecks;
@@ -1947,6 +1949,7 @@ namespace StremioXbox
 
                     _contentType = contentType;
                     _lastCacheBytes = 0;
+                    _seekDownloadRate = 0;
                     source = MediaSource.CreateFromStream(new BufferedHttpStream(_cache, 0), contentType);
                     Log("info", string.Format("Buffered playback: {0} connections, {1} MB read-ahead, {2}", _connections, ahead >> 20, contentType));
                 }
@@ -2434,6 +2437,21 @@ namespace StremioXbox
             return seconds == 0 ? "off" : seconds > 0 ? "+" + seconds + " s after play" : "+" + (-seconds) + " s before play";
         }
 
+        private void ApplySeek(MediaPlaybackSession session, TimeSpan target, bool stopOldDownloads)
+        {
+            _paceInterrupted = true;
+            long reserve = 0;
+            if (stopOldDownloads && !_starting && _contentType == "video/x-matroska" &&
+                session.PlaybackState == MediaPlaybackState.Playing)
+            {
+                reserve = PlaybackTimeline.SeekReserve(_fileSize, session.NaturalDuration.TotalSeconds,
+                    session.Position.TotalSeconds, target.TotalSeconds, _seekDownloadRate,
+                    unchecked((uint)(Environment.TickCount - _seekRateTick)));
+            }
+            _cache?.SeekStarted(stopOldDownloads, reserve);
+            session.Position = target;
+        }
+
         private async Task<bool> SeekAndWaitAsync(MediaPlaybackSession session, TimeSpan target, bool stopOldDownloads = false)
         {
             var done = new TaskCompletionSource<bool>();
@@ -2443,9 +2461,7 @@ namespace StremioXbox
             session.SeekCompleted += handler;
             try
             {
-                _paceInterrupted = true;
-                _cache?.SeekStarted(stopOldDownloads);
-                session.Position = target;
+                ApplySeek(session, target, stopOldDownloads);
                 return await Task.WhenAny(done.Task, Task.Delay(10000), abort.Task) == done.Task;
             }
             finally
@@ -3080,6 +3096,8 @@ namespace StremioXbox
                     if (!interrupted && !_inBackground && _paceTicks > 1)
                     {
                         var window = cache.BufferedBytes(out var windowComplete);
+                        _seekRateTick = Environment.TickCount;
+                        _seekDownloadRate = windowComplete || window >= cache.AheadBytes ? 0 : bytesPerSecond;
                         AdaptConnections(cache, bytesPerSecond * 8 / 1000000, window, session.NaturalDuration.TotalSeconds, windowComplete);
                     }
                 }
@@ -3708,9 +3726,7 @@ namespace StremioXbox
                     return;
                 }
 
-                _paceInterrupted = true;
-                _cache?.SeekStarted(true);
-                session.Position = target.Value;
+                ApplySeek(session, target.Value, true);
             }
             catch (Exception ex)
             {

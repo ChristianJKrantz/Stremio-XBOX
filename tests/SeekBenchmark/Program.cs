@@ -95,6 +95,42 @@ internal static class Program
             Console.WriteLine("PASS full clip with short final chunk");
             return;
         }
+        if (Array.IndexOf(args, "--reserve") >= 0)
+        {
+            const long mib = 1L << 20;
+            long Reserve(double target = 250, double from = 40, double speed = 12000000,
+                uint age = 0, long size = 3900000000L) =>
+                PlaybackTimeline.SeekReserve(size, 300, from, target, speed, age);
+            if (Reserve() != 40 * mib || Reserve(280) != 20000000 || Reserve(295) != 0 ||
+                Reserve(180) != 0 || Reserve(from: 200) != 0 || Reserve(from: 270) != 0 ||
+                Reserve(speed: 13000000) != 0 || Reserve(speed: 0) != 0 || Reserve(age: 30001) != 0 ||
+                Reserve(speed: 1000000, size: 900000000) != 0)
+                throw new Exception("Unexpected seek reserve");
+            using (var reserveCache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 16 * mib, (level, message) => { }))
+            {
+                await ReadRange(reserveCache, 0, 4096, "open");
+                reserveCache.SeekStarted(true, 4 * mib);
+                var cold = await ReadRange(reserveCache, 256 * mib, 4096, "cold seek");
+                var buffered = reserveCache.BufferedAheadBytes;
+                if (ColdMs <= 200 && buffered < 4 * mib) throw new Exception("Seek reserve missing");
+                reserveCache.SeekStarted(true, 4 * mib);
+                var warm = await ReadRange(reserveCache, 256 * mib, 4096, "warm seek");
+                if (warm > 100) throw new Exception("Cached seek held");
+                using (var cancel = new CancellationTokenSource())
+                {
+                    reserveCache.SeekStarted(true, 16 * mib);
+                    var pending = reserveCache.ReadAsync(640 * mib, new Windows.Storage.Streams.Buffer(64), 0, 64, cancel.Token);
+                    if (!reserveCache.WaitingForData) throw new Exception("Invisible reserve wait");
+                    cancel.Cancel();
+                    await AssertCancelled(pending);
+                    if (reserveCache.WaitingForData) throw new Exception("Stale reserve wait");
+                }
+                reserveCache.SeekStarted(true);
+                await ReadRange(reserveCache, 1024 * mib, 4096, "after cancellation");
+                Console.WriteLine($"PASS cold {cold} ms, {buffered >> 20} MiB ahead, warm {warm} ms, cancelled reserve");
+            }
+            return;
+        }
         if (Array.IndexOf(args, "--handoff") >= 0)
         {
             await VerifySeekHandoff(url);
@@ -460,7 +496,9 @@ internal static class Program
                         i % 2 == 0 ? cancel.Token : CancellationToken.None);
                 var watch = Stopwatch.StartNew();
                 while (Volatile.Read(ref Stalled[round]) == 0 && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
-                if (Stalled[round] == 0) throw new Exception("Server did not reach stall");
+                if (Stalled[round] == 0)
+                    throw new Exception($"Round {round} never reached server stall after {watch.ElapsedMilliseconds} ms, " +
+                        $"waiting {cache.WaitingForData}, received {cache.DownloadedBytes} bytes, first read {reads[0].Status}");
                 watch.Restart();
                 cancel.Cancel();
                 for (int i = 0; i < reads.Length; i += 2) await AssertCancelled(reads[i]);

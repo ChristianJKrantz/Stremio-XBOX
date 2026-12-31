@@ -327,13 +327,23 @@ On Xbox, three starts against a stalled server followed by Back closed all 22 st
 
 At 96 Mbps with the 4K MKV, playback passed the 180, 35 and 250 second targets in 3.82, 1.81 and 3.11 seconds respectively. Cache trims to 160 and 32 MiB preceded a hold near 4:57 with 12,260 waited reads. The decoder resumed and ended naturally. The cause of the hold is still open.
 
+## v0.2.110
+
+Large forward seeks into the last minute of high-bitrate MKV playback can briefly build a reserve on a slower connection. The player estimates the shortfall using a recent throughput sample and caps the reserve at 40 MiB or about 3.4 seconds. It skips paused, short, cached and backward seeks. Cancellation and the existing memory pressure limits remain active. Controller and diagnostic seeks use the same decision. Versions 108 and 109 were private test builds.
+
+On the five-minute 4K fixture at a 96 Mbps cap, the first controlled trial built 24 MiB in 3.40 seconds. Time to pass 4:10 increased from 3.11 to 4.99 seconds. The previous 16-second hold near the end did not recur. Waited reads at 4:55 fell from 11,532 to 4,283 and HTTP requests from 891 to 343. On the release candidate, seven simulated right-trigger presses landed near 4:12 and built 24 MiB in 3.41 seconds. The clip again finished naturally with 4,918 waited reads at 4:55 and 334 requests. Playback still ran below real time in some intervals. These are synthetic measurements and do not establish performance on every stream.
+
+A faster run measured 113–127 Mbps before seeking. It skipped the reserve, advanced past 4:10 in 3.57 seconds and finished naturally.
+
+SeekBenchmark --reserve covers threshold decisions, stale samples, a cold reserve, a cached read, the wait indicator and cancellation. One desktop stress run failed to reach the simulated server stall before cancellation. Two subsequent 1,000-session runs passed with the original timeout. Added round and reader diagnostics for recurrence. Header races, recovery, throttling, handoffs, subtitles, audio, controller, display and 91 shell checks passed.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 
-- Investigate the intermittent end delay after repeated large seeks. Avoid forcing completion while the decoder may still have frames to present.
+- Check the late seek reserve on variable-bitrate sources and slower servers. Avoid forcing completion while the decoder may still have frames to present.
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.

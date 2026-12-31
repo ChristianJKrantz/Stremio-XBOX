@@ -38,6 +38,20 @@ namespace StremioXbox.Core
             return duration > TimeSpan.Zero && value > duration ? duration : value;
         }
 
+        // High-bitrate MKV can stall at the end after a large cold seek.
+        // Cover the estimated shortfall over the remaining segment, within a small cap.
+        internal static long SeekReserve(long size, double duration, double position, double target,
+            double bytesPerSecond, uint sampleAgeMs)
+        {
+            var remaining = duration - target;
+            if (duration <= 0 || remaining < 10 || remaining > 60 || target - position < 90 ||
+                sampleAgeMs > 30000 || bytesPerSecond <= 0) return 0;
+
+            var rate = size / duration;
+            if (rate < 8000000 || rate <= bytesPerSecond) return 0;
+            return (long)Math.Min(40L << 20, (rate - bytesPerSecond) * remaining);
+        }
+
         public static TimeSpan Seek(TimeSpan from, TimeSpan duration, double seconds)
         {
             var target = Position(from, duration) + TimeSpan.FromSeconds(seconds);

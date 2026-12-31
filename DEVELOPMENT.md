@@ -301,6 +301,14 @@ When an audio format change reopens the player, cached caption files go to the f
 
 On Xbox, two failed providers delayed their second responses by 12 seconds. On v0.2.100 the selected cached subtitle was missing at 3.7 and 6.3 seconds and present at 16.8 seconds. The paused clock moved from 0:01 to 0:03. On v0.2.101 the caption was active by the first check at 1.1 seconds in both directions between AAC and Dolby Digital. The reverse switch stayed paused at 0:06 through the 14.2-second check, then resumed and finished normally. The server received one request for the working caption across all three playback items. The silent fixture verifies player state only.
 
+## v0.2.105
+
+Switching audio formats while paused no longer briefly plays muted video to reposition read-ahead. When the reopened decoder reads both the file header and the restored position, the cache follows the newer read closer to the saved window. If the decoder has not read the seek target yet, the cache uses its previous window.
+
+On v0.2.101 a partially cached 40-second 4K MKV moved from 0:03 to 0:04 during a paused switch. Private builds 102–104 eliminated the drift and exposed stale header reads. On a five-minute 3.91 GB 4K MKV at 120 Mbps, reopening at 4:56 left read-ahead near chunk 10 despite a decoder read at 3684. On v0.2.105 the same switches buffered at chunks 3684 and 3682. Both retained 4:56. A switch at 2:30 buffered at chunk 1870 and resumed to 2:40 after ten seconds. A subsequent switch during playback returned to English AAC and continued playing. At 4:54 the app used 2,250 of 3,328 MiB and the player ended on time. The synthetic audio was silent.
+
+Run `./tests/PausedAudioSwitch.ps1 -Xbox <console> -TestTitle '<exact title>' -Direction down` on a paused unlinked clip with a distinct next audio row. Use `up` for the previous row. The test checks audio, pause and the displayed time twice. Desktop coverage in `--large --edges` includes missing, stale and newer decoder reads. All 91 shell checks passed.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

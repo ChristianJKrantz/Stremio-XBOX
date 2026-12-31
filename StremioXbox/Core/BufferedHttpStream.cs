@@ -728,6 +728,34 @@ namespace StremioXbox.Core
             }
         }
 
+        // The reopened decoder can read both the header and the restored position.
+        // While paused no further reads arrive to age the header out of the window.
+        internal void RestorePausedWindow(long previous)
+        {
+            List<CancellationTokenSource> stale;
+            lock (_lock)
+            {
+                if (_disposed || previous < 0 || previous >= _chunkCount) return;
+                var target = previous;
+                if (!_stopStale)
+                {
+                    // Only drop the trailing cursor when the latest read is on the
+                    // leading side of a split window and closer to the saved position.
+                    if (_leadChunk <= _playheadChunk || _lastReadChunk <= _playheadChunk ||
+                        Math.Abs(previous - _lastReadChunk) >= Math.Abs(previous - _playheadChunk)) return;
+                    target = _lastReadChunk;
+                }
+                if (target == _playheadChunk) return;
+
+                _recentReads.Clear();
+                if (!_stopStale) _recentReads[target] = Environment.TickCount;
+                _playheadChunk = _frontChunk = _leadChunk = _pressureStart = target;
+                stale = TakeStaleDownloadsLocked();
+            }
+            CancelDownloads(stale);
+            Wake();
+        }
+
         private List<CancellationTokenSource> MovePlayheadLocked(long index)
         {
             // Media Foundation can finish reading the old MP4 position after a seek.

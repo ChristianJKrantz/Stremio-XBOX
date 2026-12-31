@@ -116,6 +116,7 @@ namespace StremioXbox
         private bool _reopening;
         private TimeSpan _reopenPosition;
         private bool _reopenWasPaused;
+        private long _reopenChunk;
         private int _reopenFallback = -1; // Track to go back to if the new one fails to open.
         private string _restoreSubtitle;  // Subtitle shown before the reopen ("" = off, null = nothing to do).
         private volatile string _audioNote; // Set while choosing the first audio track, shown on the bar.
@@ -2160,6 +2161,7 @@ namespace StremioXbox
             if (!_reopening)
             {
                 _reopenPosition = PlaybackTimeline.Position(session.Position, session.NaturalDuration);
+                _reopenChunk = _cache?.PlayheadChunk ?? -1;
                 _reopenWasPaused = PlaybackTimeline.IsPaused(session.PlaybackState, _lastPaused);
                 _restoreSubtitle = oldItem != null ? CurrentSubtitleKey(oldItem) : null;
             }
@@ -2327,6 +2329,8 @@ namespace StremioXbox
                 if (_reopenPosition > TimeSpan.Zero && session.CanSeek)
                 {
                     var back = await SeekAndWaitAsync(session, _reopenPosition, true);
+                    if (back && _reopenWasPaused && player == _mediaPlayer)
+                        _cache?.RestorePausedWindow(_reopenChunk);
                     Log(back ? "info" : "warn", "Audio switch: back at " + FormatTime(_reopenPosition) + (back ? string.Empty : " (seek timed out)"));
                 }
 
@@ -2607,7 +2611,10 @@ namespace StremioXbox
                     return;
                 }
 
-                if (origin > TimeSpan.Zero && !_startOverRequested && !_inBackground)
+                // A paused audio switch reuses the current cache. Playing even muted can
+                // advance the restored position or finish a clip near the end.
+                var keepPaused = reopened && _reopenWasPaused;
+                if (!keepPaused && origin > TimeSpan.Zero && !_startOverRequested && !_inBackground)
                 {
                     await WaitForResumeReadAsync(sender);
                 }
@@ -2649,7 +2656,7 @@ namespace StremioXbox
                     return;
                 }
 
-                if (!_inBackground && !(reopened && _reopenWasPaused))
+                if (!_inBackground && !keepPaused)
                 {
                     sender.Play();
                     _lastPaused = false;

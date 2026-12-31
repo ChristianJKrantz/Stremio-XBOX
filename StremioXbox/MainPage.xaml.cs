@@ -375,6 +375,22 @@ namespace StremioXbox
             return "{\"audio\":" + columns[AudioColumn] + ",\"subtitles\":" + columns[SubtitleColumn] + "}";
         }
 
+        private CoreWebView2 _probeCore;
+        private Task<string> _pageProbe;
+
+        private static async Task<string> ReadPageStateAsync(CoreWebView2 core)
+        {
+            try
+            {
+                var result = await core.ExecuteScriptAsync("window.__sxState ? window.__sxState() : null");
+                return string.IsNullOrEmpty(result) ? "null" : result;
+            }
+            catch (Exception ex)
+            {
+                return "{\"error\":" + RemoteControl.Json(ex.Message) + "}";
+            }
+        }
+
         private async Task<string> RemoteStateAsync()
         {
             var parts = new List<string>
@@ -430,17 +446,23 @@ namespace StremioXbox
                 }
             }
 
+            // A stalled renderer must not hide native playback diagnostics or queue more scripts.
             var page = "null";
-            if (_webView?.CoreWebView2 != null)
+            var core = _webView?.CoreWebView2;
+            if (core != null)
             {
-                try
+                if (_pageProbe == null || _pageProbe.IsCompleted || _probeCore != core)
                 {
-                    var result = await _webView.CoreWebView2.ExecuteScriptAsync("window.__sxState ? window.__sxState() : null");
-                    page = string.IsNullOrEmpty(result) ? "null" : result;
+                    _probeCore = core;
+                    var probe = _pageProbe = ReadPageStateAsync(core);
+                    if (!probe.IsCompleted)
+                        await Task.WhenAny(probe, Task.Delay(1000));
+
+                    page = probe.IsCompleted ? await probe : "{\"error\":\"Page state timed out\"}";
                 }
-                catch (Exception ex)
+                else
                 {
-                    page = "{\"error\":" + RemoteControl.Json(ex.Message) + "}";
+                    page = "{\"error\":\"Page state pending\"}";
                 }
             }
 

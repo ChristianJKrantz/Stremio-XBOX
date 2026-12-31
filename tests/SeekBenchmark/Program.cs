@@ -39,7 +39,8 @@ internal static class Program
     private static int _partialStarts;
     private static readonly Stopwatch TraceClock = Stopwatch.StartNew();
     private static readonly bool TraceRanges = Environment.GetEnvironmentVariable("TRACE_RANGES") == "1";
-    private static readonly int[] Stalled = new int[17], Closed = new int[17];
+    private const int StressRounds = 1000;
+    private static readonly int[] Stalled = new int[StressRounds + 1], Closed = new int[StressRounds + 1];
 
     private static async Task Main(string[] args)
     {
@@ -118,9 +119,10 @@ internal static class Program
             }
             return;
         }
-        if (Array.IndexOf(args, "--cancel") >= 0)
+        var stressShutdown = Array.IndexOf(args, "--cancel-stress") >= 0;
+        if (stressShutdown || Array.IndexOf(args, "--cancel") >= 0)
         {
-            await VerifyShutdown(url);
+            await VerifyShutdown(url, stressShutdown ? StressRounds : 16);
             return;
         }
         if (Array.IndexOf(args, "--small-reads") >= 0)
@@ -436,10 +438,10 @@ internal static class Program
         }
     }
 
-    private static async Task VerifyShutdown(string url)
+    private static async Task VerifyShutdown(string url, int rounds)
     {
         var worst = 0L;
-        for (var round = 0; round < 16; round++)
+        for (var round = 0; round < rounds; round++)
         {
             using (var cache = new HttpChunkCache(url, new Uri(url + "?stall=" + round), FileSize, 1, 2L << 20, (level, text) => { }))
             using (var cancel = new CancellationTokenSource())
@@ -460,23 +462,23 @@ internal static class Program
                 for (int i = 1; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
                 if (cache.WaitingForData) throw new Exception("Reader still waiting after cancellation");
                 while (Volatile.Read(ref Closed[round]) != Volatile.Read(ref Stalled[round]) && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
-                if (Closed[round] != Stalled[round]) throw new Exception("Stalled connection survived cache disposal on round " + round);
+                if (Closed[round] != Stalled[round]) throw new Exception($"Round {round} closed {Closed[round]}/{Stalled[round]} stalled connections after {watch.ElapsedMilliseconds} ms");
                 worst = Math.Max(worst, watch.ElapsedMilliseconds);
             }
         }
-        Console.WriteLine("384 cancelled reads across 16 sessions, worst shutdown {0} ms", worst);
+        Console.WriteLine($"{24 * rounds} cancelled reads across {rounds} sessions, worst shutdown {worst} ms");
         using (var cancel = new CancellationTokenSource())
         {
-            var probe = HttpChunkCache.ResolveAsync(url + "?stall=16", (level, text) => { }, cancel.Token);
+            var probe = HttpChunkCache.ResolveAsync(url + "?stall=" + rounds, (level, text) => { }, cancel.Token);
             var watch = Stopwatch.StartNew();
-            while (Volatile.Read(ref Stalled[16]) == 0 && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
-            if (Stalled[16] == 0) throw new Exception("Probe did not reach server");
+            while (Volatile.Read(ref Stalled[rounds]) == 0 && watch.ElapsedMilliseconds < 3000) await Task.Delay(10);
+            if (Stalled[rounds] == 0) throw new Exception("Probe did not reach server");
             watch.Restart();
             cancel.Cancel();
             if (await Task.WhenAny(probe, Task.Delay(2000)) != probe || await probe != null)
                 throw new Exception("Probe survived cancellation");
-            while (Volatile.Read(ref Closed[16]) != Volatile.Read(ref Stalled[16]) && watch.ElapsedMilliseconds < 2000) await Task.Delay(10);
-            if (Closed[16] != Stalled[16]) throw new Exception("Probe connection leaked");
+            while (Volatile.Read(ref Closed[rounds]) != Volatile.Read(ref Stalled[rounds]) && watch.ElapsedMilliseconds < 2000) await Task.Delay(10);
+            if (Closed[rounds] != Stalled[rounds]) throw new Exception("Probe connection leaked");
             Console.WriteLine("Stalled probe disconnected in {0} ms", watch.ElapsedMilliseconds);
         }
         var healthy = await HttpChunkCache.ResolveAsync(url, (level, text) => { });

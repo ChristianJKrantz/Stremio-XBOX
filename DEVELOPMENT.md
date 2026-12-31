@@ -309,7 +309,17 @@ On v0.2.101 a partially cached 40-second 4K MKV moved from 0:03 to 0:04 during a
 
 Run `./tests/PausedAudioSwitch.ps1 -Xbox <console> -TestTitle '<exact title>' -Direction down` on a paused unlinked clip with a distinct next audio row. Use `up` for the previous row. The test checks audio, pause and the displayed time twice. Desktop coverage in `--large --edges` includes missing, stale and newer decoder reads. All 91 shell checks passed.
 
+## v0.2.106
+
+Remote state returns native playback details when the WebView takes longer than one second. A second poll reports the pending request without sending another script. On idle Xbox Home, tests/RemoteState.ps1 delayed one response by 2.4 seconds. Native status returned in 1,029 ms and the next poll took 35 ms. The next request after recovery returned the current route. All 91 shell checks passed.
+
+A 96 Mbps run of the five-minute 4K MKV on v0.2.105 reached the end normally after jumps to 180, 35 and 250 seconds. With a manual pause around the last jump, resume was requested at 4.03 seconds and playback reached 251 seconds after 5.16 seconds. There were 5,343 delayed reads. No automatic pause was added.
+
+SeekBenchmark --cancel-stress passed 24,000 reads over 1,000 cache lifetimes with a worst shutdown of 32 ms. Separate fresh processes intermittently missed the three-second socket deadline after a partial response. In two traced failures both workers exited but the server observed only one of two disconnects. Keep the original deadline and run both cold and repeated tests.
+
 ## Remaining work
+
+- Investigate delayed socket closure after partial responses during cold shutdown. Track client completion separately from server disconnects.
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
 

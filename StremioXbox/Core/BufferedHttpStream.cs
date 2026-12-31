@@ -306,6 +306,8 @@ namespace StremioXbox.Core
 
         public long BufferedAheadBytes => BufferedBytes(out _);
 
+        internal bool FullyCached => ChunksInMemory == _chunkCount;
+
         public bool CachedToEnd
         {
             get

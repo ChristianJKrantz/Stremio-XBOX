@@ -2442,7 +2442,8 @@ namespace StremioXbox
         private async Task WaitForResumeReadAsync(MediaPlayer player)
         {
             var cache = _cache;
-            if (cache == null)
+            // A fully cached file needs no muted playback to relocate the download window.
+            if (cache == null || cache.FullyCached)
             {
                 return;
             }
@@ -4431,6 +4432,14 @@ namespace StremioXbox
                 _externalSubtitleLanguages[label] = subtitle.Language;
                 _pendingSubtitles.Add(label, subtitle.Language);
                 queue.Add(new KeyValuePair<SubtitleSource, Uri>(new SubtitleSource(subtitle.Url, subtitle.Language, label), uri));
+            }
+
+            // Reattach cached captions before slow retries can occupy both workers.
+            // Labels and menu order above still reflect the original request.
+            lock (_subtitleFiles)
+            {
+                if (_subtitleFiles.Count > 0)
+                    queue = queue.OrderByDescending(entry => _subtitleFiles.ContainsKey(entry.Value.AbsoluteUri)).ToList();
             }
 
             Log("info", "External subtitles: " + request.Subtitles.Count);

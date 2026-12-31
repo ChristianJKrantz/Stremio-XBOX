@@ -81,6 +81,18 @@ internal static class Program
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = Task.Run(() => Serve(listener));
         var url = "http://127.0.0.1:" + port + "/file.mkv";
+        if (Array.IndexOf(args, "--complete") >= 0)
+        {
+            FileSize = (5L << 20) + 731;
+            using (var clip = new HttpChunkCache(url, new Uri(url), FileSize, 2, 16L << 20, (level, message) => { }))
+            {
+                await ReadRange(clip, 0, (int)FileSize, "short clip");
+                for (var i = 0; !clip.FullyCached && i < 100; i++) await Task.Delay(10);
+                if (!clip.FullyCached) throw new Exception("Final partial chunk not counted");
+            }
+            Console.WriteLine("PASS full clip with short final chunk");
+            return;
+        }
         if (Array.IndexOf(args, "--handoff") >= 0)
         {
             await VerifySeekHandoff(url);
@@ -513,6 +525,7 @@ internal static class Program
             var start = (FileSize / mib - 24) * mib;
             var elapsed = await ReadRange(cache, start, 24L * mib, "closing sequence");
             Console.WriteLine("24 MiB tail in {0} ms, playhead {1}, target {2}", elapsed, cache.PlayheadChunk, start / mib);
+            if (cache.FullyCached) throw new Exception("Tail playback mistaken for a complete file");
             if (cache.PlayheadChunk < start / mib) throw new Exception("Read-ahead abandoned tail playback");
             cache.SeekStarted(true);
             await ReadRange(cache, 0, 3 * mib, "restart");

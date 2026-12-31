@@ -295,6 +295,12 @@ Automatic selection now compares external captions in request order. During star
 
 On Xbox a French-audio MKV with three English SRT files and a two-second delay on the first file selected track 2 on v0.2.99 and track 1 on v0.2.100. A short clip with an 11-second delay started with a ready fallback. Selecting another caption before the delayed file arrived preserved selection and focus as the menu reordered. Desktop checks cover earlier matching languages, unrelated downloads and completed requests. All 91 shell checks passed.
 
+## v0.2.101
+
+When an audio format change reopens the player, cached caption files go to the front of the attachment queue. Menu order and track identities remain unchanged. Fully cached files skip the muted playback step used to reposition network reads during resume. A desktop test covers a short final chunk and the large-file edge test rejects a cached tail as evidence of a complete file.
+
+On Xbox, two failed providers delayed their second responses by 12 seconds. On v0.2.100 the selected cached subtitle was missing at 3.7 and 6.3 seconds and present at 16.8 seconds. The paused clock moved from 0:01 to 0:03. On v0.2.101 the caption was active by the first check at 1.1 seconds in both directions between AAC and Dolby Digital. The reverse switch stayed paused at 0:06 through the 14.2-second check, then resumed and finished normally. The server received one request for the working caption across all three playback items. The silent fixture verifies player state only.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.

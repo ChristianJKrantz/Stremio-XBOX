@@ -139,6 +139,9 @@ namespace StremioXbox
         // whole file for the next line, at the download edge, holding up the picture (2 s of video per 5 s, for
         // over a minute on a 400 MB episode). Once the rest of the file is in memory those reads cost nothing,
         // and the app switches to the one in the file (timed to this exact release).
+        // Embedded titles can match a provider label. Bind each download to the
+        // actual resolved track and keep late callbacks in their own playback item.
+        private HashSet<TimedMetadataTrack> _downloadedTracks = new HashSet<TimedMetadataTrack>();
         private readonly Dictionary<string, int> _externalSubtitleOrder = new Dictionary<string, int>();
         private readonly Dictionary<string, string> _externalSubtitleLanguages = new Dictionary<string, string>();
         private PendingSubtitles _pendingSubtitles = new PendingSubtitles();
@@ -429,7 +432,7 @@ namespace StremioXbox
                             if (IsSubtitleTrack(item.TimedMetadataTracks[i]) &&
                                 item.TimedMetadataTracks.GetPresentationMode((uint)i) == TimedMetadataTrackPresentationMode.PlatformPresented)
                             {
-                                subtitle = DescribeSubtitle(item.TimedMetadataTracks[i]);
+                                subtitle = SubtitleSummary(item.TimedMetadataTracks[i]);
                                 break;
                             }
                         }
@@ -2220,7 +2223,7 @@ namespace StremioXbox
 
         // Embedded tracks can have identical labels. Match the occurrence in file order,
         // ignoring unrelated metadata and downloads that arrive between track events.
-        private static string CurrentSubtitleKey(MediaPlaybackItem item)
+        private string CurrentSubtitleKey(MediaPlaybackItem item)
         {
             var tracks = item.TimedMetadataTracks;
             var keys = new SubtitleKeys();
@@ -2231,7 +2234,7 @@ namespace StremioXbox
                     continue;
                 }
 
-                var key = keys.Next(DescribeSubtitle(tracks[i]));
+                var key = keys.Next(DescribeSubtitle(tracks[i]), IsExternalSubtitle(tracks[i], out _));
                 if (tracks.GetPresentationMode((uint)i) != TimedMetadataTrackPresentationMode.Disabled)
                 {
                     return key;
@@ -2860,6 +2863,7 @@ namespace StremioXbox
             {
                 _subtitleFiles.Clear();
             }
+            _downloadedTracks = new HashSet<TimedMetadataTrack>();
             _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
             _starting = false;
@@ -4050,8 +4054,8 @@ namespace StremioXbox
                 var rows = indices.Select((index, order) =>
                 {
                     var track = tracks[index];
-                    var downloaded = !string.IsNullOrEmpty(track.Label) && _externalSubtitleLanguages.TryGetValue(track.Label, out _);
-                    var code = downloaded ? _externalSubtitleLanguages[track.Label] : track.Language;
+                    var downloaded = IsExternalSubtitle(track, out var externalLanguage);
+                    var code = downloaded ? externalLanguage : track.Language;
                     var language = string.IsNullOrWhiteSpace(code) || NormalizeLanguage(code) == "und" ? null : LanguageName(code);
                     string name;
                     if (downloaded)
@@ -4063,7 +4067,8 @@ namespace StremioXbox
                     }
                     else
                     {
-                        var label = string.IsNullOrEmpty(track.Label) ? language ?? "Unknown" : track.Label;
+                        var label = string.IsNullOrEmpty(track.Label) || _externalSubtitleLanguages.ContainsKey(track.Label)
+                            ? language ?? "Unknown" : track.Label;
                         name = label + "  ·  In the file" + (track.TimedMetadataKind == TimedMetadataKind.ImageSubtitle ? " (image)" : string.Empty);
                     }
 
@@ -4118,7 +4123,7 @@ namespace StremioXbox
                 {
                     _restoreSubtitle = null;
                     _subtitleUserChoice = true;
-                    _osdMessage = index >= 0 ? "Subtitles: " + DescribeSubtitle(tracks[index]) : "Subtitles: off";
+                    _osdMessage = index >= 0 ? "Subtitles: " + SubtitleSummary(tracks[index]) : "Subtitles: off";
                 }
 
                 Log("info", (byUser ? "Subtitles: " : "Subtitles (Stremio's language setting): ") + (index >= 0 ? DescribeSubtitle(tracks[index]) : "off"));
@@ -4152,7 +4157,7 @@ namespace StremioXbox
                 var keys = new SubtitleKeys();
                 for (var i = 0; i < all.Count; i++)
                 {
-                    if (IsSubtitleTrack(all[i]) && keys.Next(DescribeSubtitle(all[i])) == _restoreSubtitle)
+                    if (IsSubtitleTrack(all[i]) && keys.Next(DescribeSubtitle(all[i]), IsExternalSubtitle(all[i], out _)) == _restoreSubtitle)
                     {
                         if (SelectSubtitle(item, i, false)) _restoreSubtitle = null;
                         return;
@@ -4243,6 +4248,11 @@ namespace StremioXbox
         private bool IsExternalSubtitle(TimedMetadataTrack track, out string language)
         {
             language = null;
+            var downloads = _downloadedTracks;
+            lock (downloads)
+            {
+                if (!downloads.Contains(track)) return false;
+            }
             return !string.IsNullOrEmpty(track.Label) && _externalSubtitleLanguages.TryGetValue(track.Label, out language);
         }
 
@@ -4455,6 +4465,7 @@ namespace StremioXbox
 
         private void AddExternalSubtitles(MediaSource source, PlayRequest request)
         {
+            _downloadedTracks = new HashSet<TimedMetadataTrack>();
             _externalSubtitleOrder.Clear();
             _externalSubtitleLanguages.Clear();
             var generation = ++_subtitleLoads;
@@ -4610,13 +4621,15 @@ namespace StremioXbox
 
         private void AddTimedText(MediaSource source, TimedTextSource timedText, string label, int generation)
         {
+            var owner = new WeakReference<HashSet<TimedMetadataTrack>>(_downloadedTracks);
             timedText.Resolved += (sender, args) =>
             {
                 var error = args.Error?.ErrorCode.ToString();
-                if (error == null)
+                if (error == null && owner.TryGetTarget(out var downloads))
                 {
                     foreach (var track in args.Tracks)
                     {
+                        lock (downloads) downloads.Add(track);
                         track.Label = label;
                     }
                 }
@@ -4631,6 +4644,14 @@ namespace StremioXbox
             return track.TimedMetadataKind == TimedMetadataKind.Subtitle ||
                    track.TimedMetadataKind == TimedMetadataKind.Caption ||
                    track.TimedMetadataKind == TimedMetadataKind.ImageSubtitle;
+        }
+
+        private string SubtitleSummary(TimedMetadataTrack track)
+        {
+            if (!string.IsNullOrEmpty(track.Label) && _externalSubtitleLanguages.ContainsKey(track.Label) &&
+                !IsExternalSubtitle(track, out _))
+                return LanguageName(track.Language) + " (embedded)";
+            return DescribeSubtitle(track);
         }
 
         private static string DescribeSubtitle(TimedMetadataTrack track)

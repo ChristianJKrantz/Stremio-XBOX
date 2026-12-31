@@ -353,6 +353,12 @@ On the Xbox 4K ramp fixture, the server reduced bandwidth to 96 Mbps at the jump
 
 One launch of private build 112 timed out after installation. Relaunch succeeded and 113 started normally. The full desktop suite passed, including 1,000 shutdown sessions, 300 header race sessions and 91 shell checks.
 
+## v0.2.115
+
+Downloaded subtitles are identified by the track resolved for the current playback item. Embedded tracks with the same title keep their own language and source. Audio switches use separate restoration keys for embedded and downloaded captions. Version 114 was a private test build.
+
+On Xbox, a Spanish track titled "en (stream)" and an English download both appeared as English downloads on 113. Version 115 showed English from the stream and Spanish in the file. A French download arriving five seconds late left the English selection intact. tests/CaptionIdentity.ps1 passed at 0:00 and 0:05, switching AAC to Dolby Digital with the English download selected and back with Spanish selected. Captures at 0:03 showed the distinct expected text for each source. The local audio and caption tests, network regressions, gamepad and display tests and 91 shell checks passed.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
@@ -363,7 +369,7 @@ One launch of private build 112 timed out after installation. Relaunch succeeded
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
-- Check subtitle synchronization options and the behavior of late captions during track switching.
+- Evaluate timing adjustments for external text captions and confirm cue timing after seeks and audio changes.
 - Continue testing connection recovery with constrained and interrupted sources.
 - Check native menu announcements with Narrator enabled and compare simulated reader delays with video stalls on hardware.
 

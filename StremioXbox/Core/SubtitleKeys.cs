@@ -74,8 +74,9 @@ namespace StremioXbox.Core
     {
         private readonly Dictionary<string, int> _counts = new Dictionary<string, int>();
 
-        public string Next(string label)
+        public string Next(string label, bool downloaded = false)
         {
+            label = (downloaded ? "download:" : "file:") + label;
             _counts.TryGetValue(label, out var previous);
             _counts[label] = previous + 1;
             return (previous + 1) + ":" + label;

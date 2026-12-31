@@ -65,6 +65,14 @@ internal static class Program
             throw new Exception("Duplicate embedded captions did not retain their identities");
         }
 
+        var collision = new SubtitleKeys();
+        var fileKey = collision.Next("en (stream)");
+        var downloadKey = collision.Next("en (stream)", true);
+        var reversed = new SubtitleKeys();
+        if (fileKey == downloadKey || reversed.Next("en (stream)", true) != downloadKey ||
+            reversed.Next("en (stream)") != fileKey)
+            throw new Exception("Embedded and downloaded tracks collided after reopening");
+
         var pending = new PendingSubtitles { Waiting = true };
         pending.Add("French", "fr");
         pending.Add("First", "en");

@@ -317,9 +317,17 @@ A 96 Mbps run of the five-minute 4K MKV on v0.2.105 reached the end normally aft
 
 SeekBenchmark --cancel-stress passed 24,000 reads over 1,000 cache lifetimes with a worst shutdown of 32 ms. Separate fresh processes intermittently missed the three-second socket deadline after a partial response. In two traced failures both workers exited but the server observed only one of two disconnects. Keep the original deadline and run both cold and repeated tests.
 
-## Remaining work
+## v0.2.107
 
-- Investigate delayed socket closure after partial responses during cold shutdown. Track client completion separately from server disconnects.
+Cancelling a range request while its headers arrived could leave a WinRT connection open after the workers exited. In a controlled local run five sockets stayed open past 12 seconds. Pending headers now have up to 60 ms to finish so the response can be disposed. Player reads still cancel immediately.
+
+SeekBenchmark --cancel-headers releases partial responses at varying offsets around disposal. The previous code missed the three-second deadline on round six. Four runs of 300 sessions passed with the change (28,800 cancelled reads, 32 ms worst shutdown). The separate --cancel-stress run passed 24,000 cancellations including withheld headers with a 105 ms worst shutdown. Ten fresh --cancel runs, the full regression suite and 91 shell checks passed.
+
+On Xbox, three starts against a stalled server followed by Back closed all 22 stalled transfers within 179 ms of sending the command. Early exit, exit during playback, controller seek and natural completion returned to Home on an unlinked MP4.
+
+At 96 Mbps with the 4K MKV, playback passed the 180, 35 and 250 second targets in 3.82, 1.81 and 3.11 seconds respectively. Cache trims to 160 and 32 MiB preceded a hold near 4:57 with 12,260 waited reads. The decoder resumed and ended naturally. The cause of the hold is still open.
+
+## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
 

@@ -39,6 +39,7 @@ internal static class Program
     private static int _partialStarts;
     private static readonly Stopwatch TraceClock = Stopwatch.StartNew();
     private static readonly bool TraceRanges = Environment.GetEnvironmentVariable("TRACE_RANGES") == "1";
+    private static readonly TaskCompletionSource<bool>[] HeaderGates = new TaskCompletionSource<bool>[StressRounds];
     private const int StressRounds = 1000;
     private static readonly int[] Stalled = new int[StressRounds + 1], Closed = new int[StressRounds + 1];
 
@@ -117,6 +118,11 @@ internal static class Program
                 if (limited.ChunksInMemory > 32) throw new Exception("Idle refill exceeded the pressure budget");
                 Console.WriteLine("PASS shared backoff, {0} to {1} read-ahead workers and seek after throttling", workers, expected);
             }
+            return;
+        }
+        if (Array.IndexOf(args, "--cancel-headers") >= 0)
+        {
+            await VerifyShutdown(url, 300, true);
             return;
         }
         var stressShutdown = Array.IndexOf(args, "--cancel-stress") >= 0;
@@ -438,11 +444,13 @@ internal static class Program
         }
     }
 
-    private static async Task VerifyShutdown(string url, int rounds)
+    private static async Task VerifyShutdown(string url, int rounds, bool raceHeaders = false)
     {
         var worst = 0L;
         for (var round = 0; round < rounds; round++)
         {
+            var gate = raceHeaders ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            HeaderGates[round] = gate;
             using (var cache = new HttpChunkCache(url, new Uri(url + "?stall=" + round), FileSize, 1, 2L << 20, (level, text) => { }))
             using (var cancel = new CancellationTokenSource())
             {
@@ -458,6 +466,12 @@ internal static class Program
                 for (int i = 0; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
                 if (!cache.WaitingForData) throw new Exception("Missing stalled reader");
                 if (reads[1].IsCompleted) throw new Exception("Independent read was interrupted");
+                if (gate != null)
+                {
+                    // Sweep both sides of the race between cancellation and receiving headers.
+                    gate.SetResult(true);
+                    Thread.SpinWait(100 * (round % 120));
+                }
                 cache.Dispose();
                 for (int i = 1; i < reads.Length; i += 2) await AssertCancelled(reads[i]);
                 if (cache.WaitingForData) throw new Exception("Reader still waiting after cancellation");
@@ -870,14 +884,25 @@ internal static class Program
                     if (requestLine.Contains("?stall"))
                     {
                         var session = int.Parse(requestLine.Split(' ')[1].Split('=')[1]);
-                        if ((session & 1) != 0)
+                        var gate = session < HeaderGates.Length ? HeaderGates[session] : null;
+                        bool counted = gate != null;
+                        if (counted) Interlocked.Increment(ref Stalled[session]);
+                        try
                         {
-                            var header = Encoding.ASCII.GetBytes($"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{FileSize}\r\nContent-Length: {to - from + 1}\r\n\r\nx");
-                            await stream.WriteAsync(header, 0, header.Length);
+                            if (gate != null) await gate.Task;
+                            if (gate != null || (session & 1) != 0)
+                            {
+                                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{FileSize}\r\nContent-Length: {to - from + 1}\r\n\r\nx");
+                                await stream.WriteAsync(header, 0, header.Length);
+                            }
+                            if (!counted)
+                            {
+                                Interlocked.Increment(ref Stalled[session]);
+                                counted = true;
+                            }
+                            await stream.ReadAsync(new byte[1], 0, 1);
                         }
-                        Interlocked.Increment(ref Stalled[session]);
-                        try { await stream.ReadAsync(new byte[1], 0, 1); }
-                        finally { Interlocked.Increment(ref Closed[session]); }
+                        finally { if (counted) Interlocked.Increment(ref Closed[session]); }
                         return;
                     }
 

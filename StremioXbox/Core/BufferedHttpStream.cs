@@ -1281,10 +1281,14 @@ namespace StremioXbox.Core
 
                     var start = first.Index * ChunkSize;
                     var end = Math.Min(Size, (run[run.Count - 1].Index + 1) * ChunkSize) - 1;
-                    using (var stall = CancellationTokenSource.CreateLinkedTokenSource(mine))
+                    // Cancelling WinRT while headers arrive can leave a socket open after
+                    // both workers exit. Let the response reach its using block first.
+                    // The grace period only covers in-flight headers, never player reads.
+                    using (var stall = new CancellationTokenSource(StallTimeout))
+                    using (mine.Register(() => stall.CancelAfter(60)))
                     try
                     {
-                        stall.CancelAfter(StallTimeout);
+                        mine.ThrowIfCancellationRequested();
                         using (var request = new HttpRequestMessage(HttpMethod.Get, _url))
                         {
                             request.Headers.TryAppendWithoutValidation("Range", "bytes=" + start + "-" + end);

@@ -101,12 +101,26 @@ internal static class Program
             long Reserve(double target = 250, double from = 40, double speed = 12000000,
                 uint age = 0, long tail = 650000000) =>
                 new SeekBudget(300, from, target, speed, age).Reserve(tail);
-            if (Reserve() != 40 * mib || Reserve(280, tail: 260000000) != 20000000 || Reserve(295) != 0 ||
+            if (Reserve() != 40 * mib || Reserve(280, tail: 260000000) != 20000000 || Reserve(295) != 0 || Reserve(310) != 0 ||
                 Reserve(180) != 0 || Reserve(from: 200) != 0 || Reserve(from: 270) != 0 ||
-                Reserve(speed: 13000000) != 0 || Reserve(speed: 0) != 0 || Reserve(age: 30001) != 0 ||
+                Reserve(speed: 13000000) != 0 || Reserve(speed: 0) != 0 || Reserve(speed: -1) != 0 || Reserve(age: 30001) != 0 ||
                 Reserve(speed: 1000000, tail: 150000000) != 0 || Reserve(tail: 580000000) != 0 ||
                 Reserve(tail: 660000000) != 40 * mib || default(SeekBudget).Reserve(660000000) != 0)
                 throw new Exception("Unexpected seek reserve");
+            int CheckRate(long bytes, long waits, int ms = 1000)
+            {
+                const int start = int.MaxValue - 400;
+                var check = new SeekRateCheck(13000000, 256, start);
+                if (check.Finish(0, 0, 0, start, out _) ||
+                    check.Finish(257, 100, 100, start + 100, out _) ||
+                    check.Finish(259, 200, 120, unchecked(start + 1099), out _) ||
+                    !check.Finish(270, 100 + bytes, 100 + waits, unchecked(start + 100 + ms), out var left))
+                    throw new Exception("Unexpected seek sample interval");
+                return left;
+            }
+            if (CheckRate(12000000, 100) != 2300 || CheckRate(13000000, 100) != 0 ||
+                CheckRate(12000000, 5) != 0 || CheckRate(12000000, 100, 2500) != 0)
+                throw new Exception("Unexpected response to a change of speed");
             using (var reserveCache = new HttpChunkCache(url, new Uri(url), FileSize, 4, 16 * mib, (level, message) => { }))
             {
                 await ReadRange(reserveCache, 0, 4096, "open");

@@ -345,13 +345,21 @@ Two silent five-minute 4K HEVC fixtures varied the frame timing to change bytes 
 
 The second clip averaged 96.9 Mbps with a lighter ending near 69 Mbps. It skipped the reserve and advanced past 4:10 in 2.98 seconds. The decoder completed naturally and the waited read count stayed at 1,087 from 4:12 onward. The local reserve tests, network and cancellation suites, audio, gamepad, display tests and all 91 shell checks passed.
 
+## v0.2.113
+
+When a recent sample suggests the connection can keep up with a high-bitrate MKV ending, the first cold forward jump can now trigger one follow-up check. After a second of data, both a measured shortfall and at least 32 delayed reads are required. Any reserve uses the time left in the original 3.4-second allowance. The check expires on subsequent seeks or a late sample. Tests cover timer wrap, unrelated reads, invalid targets, insufficient samples, an adequate connection and a sudden drop.
+
+On the Xbox 4K ramp fixture, the server reduced bandwidth to 96 Mbps at the jump to 4:10. Version 111 took 3.73 seconds to pass the target and 75 seconds to finish, including a hold at 4:57. Private build 112 and the release candidate finished in 58 and 57 seconds respectively. On 113, the player built 18 MiB in 2.19 seconds after detecting the drop. Advancing past the target took 5.28 seconds. A steady fast connection skipped the reserve, passed the target in 3.32 seconds and finished in 52 seconds. Timing comes from player telemetry, without frame capture.
+
+One launch of private build 112 timed out after installation. Relaunch succeeded and 113 started normally. The full desktop suite passed, including 1,000 shutdown sessions, 300 header race sessions and 91 shell checks.
+
 ## Remaining work
 
 - Check audio reopen during a platform-reported Buffering state on Xbox when reproducible.
 
 - Compare the constrained final seek with and without a trim under controlled memory conditions. Preserve the emergency trim and avoid adding a fixed delay to routine seeks.
 
-- Check the late seek reserve with long keyframe intervals and changing network speeds. Avoid forcing completion while the decoder may still have frames to present.
+- Check the late seek reserve with long keyframe intervals and repeated bandwidth changes. Avoid forcing completion while the decoder may still have frames to present.
 
 - Test longer high-bitrate playback and audible multi-track transitions with suitable media.
 - Exercise the on-screen keyboard, physical controller handoff and background recovery on hardware.
